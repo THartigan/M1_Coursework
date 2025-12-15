@@ -150,5 +150,6 @@ class ModelCheckpointer:
             checkpoint["extra"] = extra
             self.best_extra = extra
 
-        torch.save(checkpoint, self.best_path)
+        if self.best_path is not None:
+            torch.save(checkpoint, self.best_path)
         return True

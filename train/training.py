@@ -1,6 +1,3 @@
-from model.models import FCModel
-from .optimisers import build_optimiser, build_scheduler
-from .losses import build_loss
 from typing import Callable
 from .callbacks import EarlyStopper, ModelCheckpointer
 import torch
@@ -65,7 +62,12 @@ def train_one_run(model: torch.nn.Module,
                                criterion=criterion)
 
         if checkpointer is not None:
-            checkpointer.step(val_metric.macro_f1, model, optimiser, scheduler, epoch, extra={'best_full_metrics': val_metric})
+            checkpointer.step(val_metric.macro_f1,
+                              model,
+                              optimiser,
+                              scheduler,
+                              epoch,
+                              extra={'best_full_metrics': val_metric})
 
         if scheduler is not None:
             scheduler.step()
@@ -80,12 +82,16 @@ def train_one_run(model: torch.nn.Module,
             break
 
         best_val = val_metric if (best_val is None) else best_val
-        print(f"Epoch {epoch+1}/{num_epochs}, Validation Macro F1: {val_metric.macro_f1:.4f}")
+        print(f"Epoch {epoch+1}/{num_epochs}, Validation Macro F1: {\
+            val_metric.macro_f1:.4f}")
 
     return {
-        'best_val_metric': early_stopper.best if early_stopper is not None else best_val,
-        'best_checkpoint_path': checkpointer.best_path if checkpointer is not None else None,
-        'best_full_metrics': checkpointer.best_extra if checkpointer is not None else None
+        'best_val_metric': early_stopper.best if early_stopper is not None
+            else best_val,
+        'best_checkpoint_path': checkpointer.best_path if checkpointer is not None
+            else None,
+        'best_full_metrics': checkpointer.best_extra if checkpointer is not None
+            else None
     }
 
 @dataclass
@@ -117,7 +123,8 @@ def evaluate_imbalanced_multiclass(model: torch.nn.Module,
         data_loader (torch.utils.data.DataLoader): DataLoader for evaluation data.
         device (str): Device to run the evaluation on ('cpu', 'mps' or 'cuda').
         num_classes (int): Number of classes in the classification task.
-        criterion (torch.nn.Module | None): Loss function to compute loss during evaluation.
+        criterion (torch.nn.Module | None): Loss function to compute loss during\
+              evaluation.
 
     Returns:
     --------
@@ -158,7 +165,8 @@ def evaluate_imbalanced_multiclass(model: torch.nn.Module,
 
         per_class_precision = per_class_tp / (per_class_tp + per_class_fp + 1e-8)
         per_class_recall = per_class_tp / (per_class_tp + per_class_fn + 1e-8)
-        per_class_f1 = 2 * (per_class_precision * per_class_recall) / (per_class_precision + per_class_recall + 1e-8)
+        per_class_f1 = 2 * (per_class_precision * per_class_recall) / \
+            (per_class_precision + per_class_recall + 1e-8)
         balanced_accuracy = per_class_recall.mean().item()
         macro_f1 = per_class_f1.mean().item()
         confusion_matrix = torch.zeros((num_classes, num_classes), dtype=torch.int64)

@@ -1,17 +1,17 @@
-import torch
 import torch.nn as nn
-import torch.nn.functional as F
 import torch.nn.init as init
 
 class FCModel(nn.Module):
-    def __init__(self, hidden_sizes:list, input_size:list = [28,28,1], output_size=10, dropout:float = 0.0):
+    def __init__(self, hidden_sizes:list, input_size:list = [28,28,1], output_size=10,
+                 dropout:float = 0.0):
         super(FCModel, self).__init__()
         self.input_size = input_size
         self.flatten = nn.Flatten()
-        
-        layer_sizes = [input_size[0] * input_size[1] * input_size[2]] + hidden_sizes + [output_size]
+
+        layer_sizes = [input_size[0] * input_size[1] * input_size[2]] + \
+            hidden_sizes + [output_size]
         self.layers = nn.ModuleList()
-        
+
         for i in range(len(layer_sizes) - 1):
             self.layers.append(nn.Linear(layer_sizes[i], layer_sizes[i+1]))
 
@@ -21,7 +21,8 @@ class FCModel(nn.Module):
         )
 
         # Weight initialization
-        # Use He/Kaiming init for layers followed by ReLU and use Xavier for the final logits layer.
+        # Use He/Kaiming init for layers followed by ReLU and use Xavier for
+        # the final logits layer.
         for li, layer in enumerate(self.layers):
             if isinstance(layer, nn.Linear):
                 if li < len(self.layers) - 1:

@@ -19,7 +19,8 @@ def build_loss(h: dict):
         label_smoothing = h.get('label_smoothing', 0.0)
         if class_weights is not None:
             class_weights_tensor = torch.tensor(class_weights, dtype=torch.float32)
-            loss_fn = torch.nn.CrossEntropyLoss(weight=class_weights_tensor, label_smoothing=label_smoothing)
+            loss_fn = torch.nn.CrossEntropyLoss(weight=class_weights_tensor,
+                                                label_smoothing=label_smoothing)
         else:
             loss_fn = torch.nn.CrossEntropyLoss(label_smoothing=label_smoothing)
     elif loss_name == 'cross_entropy':
