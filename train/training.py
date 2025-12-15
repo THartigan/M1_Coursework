@@ -1,0 +1,178 @@
+from model.models import FCModel
+from .optimisers import build_optimiser, build_scheduler
+from .losses import build_loss
+from typing import Callable
+from .callbacks import EarlyStopper, ModelCheckpointer
+import torch
+import optuna
+from dataclasses import dataclass
+from typing import Optional, Any
+
+def train_one_run(model: torch.nn.Module,
+                  train_loader: torch.utils.data.DataLoader,
+                  val_loader: torch.utils.data.DataLoader,
+                  optimiser: torch.optim.Optimizer,
+                  scheduler: Optional[Any],
+                  criterion: torch.nn.Module,
+                  device: str,
+                  run_config: dict,
+                  evaluator: Callable,
+                  early_stopper: EarlyStopper | None = None,
+                  checkpointer: ModelCheckpointer | None = None,
+                  trial: optuna.Trial | None = None):
+    """
+    Train the model for one run.
+    Args:
+    -----
+        model (torch.nn.Module): The neural network model to train.
+        train_loader (torch.utils.data.DataLoader): DataLoader for training data.
+        val_loader (torch.utils.data.DataLoader): DataLoader for validation data.
+        optimiser (torch.optim.Optimizer): Optimiser for training.
+        scheduler (torch.optim.lr_scheduler): Learning rate scheduler.
+        criterion (torch.nn.Module): Loss function.
+        device (str): Device to run the training on ('cpu', 'mps' or 'cuda').
+        num_epochs (int): Number of epochs to train.
+        early_stopper (EarlyStopper | None): Early stopping utility.
+        model_checkpointer (ModelCheckpointer | None): Model checkpointing utility.
+        trial (optuna.Trial | None): Optuna trial for hyperparameter optimization.
+
+    Returns:
+    --------
+        dict: Dictionary containing best validation metric and checkpoint path.
+    """
+
+    num_epochs = run_config.get('max_epochs', 50)
+    model.to(device)
+    if hasattr(criterion, 'to'):
+        criterion.to(device)
+
+    best_val = None
+
+    for epoch in range(num_epochs):
+        model.train()
+        for batch_X, batch_y in train_loader:
+            batch_X, batch_y = batch_X.to(device), batch_y.to(device)
+            optimiser.zero_grad()
+            logits = model(batch_X)
+            loss = criterion(logits, batch_y)
+            loss.backward()
+            optimiser.step()
+
+        val_metric = evaluator(model,
+                               val_loader,
+                               device,
+                               num_classes=run_config.get('num_classes', 10),
+                               criterion=criterion)
+
+        if checkpointer is not None:
+            checkpointer.step(val_metric.macro_f1, model, optimiser, scheduler, epoch, extra={'best_full_metrics': val_metric})
+
+        if scheduler is not None:
+            scheduler.step()
+
+        if trial is not None:
+            trial.report(val_metric, step=epoch)
+            if trial.should_prune():
+                raise optuna.TrialPruned()
+
+        if early_stopper is not None and early_stopper.step(val_metric.macro_f1):
+            print(f"Early stopping at epoch {epoch+1}")
+            break
+
+        best_val = val_metric if (best_val is None) else best_val
+        print(f"Epoch {epoch+1}/{num_epochs}, Validation Macro F1: {val_metric.macro_f1:.4f}")
+
+    return {
+        'best_val_metric': early_stopper.best if early_stopper is not None else best_val,
+        'best_checkpoint_path': checkpointer.best_path if checkpointer is not None else None,
+        'best_full_metrics': checkpointer.best_extra if checkpointer is not None else None
+    }
+
+@dataclass
+class EvalImbalanced():
+    """
+    Results from evaluating a model on an imbalanced multiclass classification task.
+    """
+    loss: float
+    accuracy: float
+    balanced_accuracy: float
+    macro_f1: float
+    per_class_precision: torch.Tensor
+    per_class_recall: torch.Tensor
+    per_class_f1: torch.Tensor
+    confusion_matrix: torch.Tensor
+
+
+def evaluate_imbalanced_multiclass(model: torch.nn.Module,
+                   data_loader: torch.utils.data.DataLoader,
+                   device: str,
+                   num_classes: int,
+                   criterion: torch.nn.Module | None = None) -> EvalImbalanced:
+    """
+    Evaluate the model on the given data loader
+
+    Args:
+    -----
+        model (torch.nn.Module): The neural network model to evaluate.
+        data_loader (torch.utils.data.DataLoader): DataLoader for evaluation data.
+        device (str): Device to run the evaluation on ('cpu', 'mps' or 'cuda').
+        num_classes (int): Number of classes in the classification task.
+        criterion (torch.nn.Module | None): Loss function to compute loss during evaluation.
+
+    Returns:
+    --------
+        EvalImbalanced: Evaluation metrics for imbalanced multiclass classification.
+    """
+
+    with torch.no_grad():
+        model.eval()
+        all_preds = []
+        all_labels = []
+        total_loss = 0.0
+        total_samples = 0
+
+        for batch_X, batch_y in data_loader:
+            batch_X, batch_y = batch_X.to(device), batch_y.to(device)
+            logits = model(batch_X)
+            if criterion is not None:
+                loss = criterion(logits, batch_y)
+                total_loss += loss.item() * batch_X.size(0)
+            preds = torch.argmax(logits, dim=1)
+            all_preds.append(preds.cpu())
+            all_labels.append(batch_y.cpu())
+            total_samples += batch_X.size(0)
+
+        all_preds = torch.cat(all_preds)
+        all_labels = torch.cat(all_labels)
+
+        accuracy = (all_preds == all_labels).float().mean().item()
+
+        per_class_tp = torch.zeros(num_classes)
+        per_class_fp = torch.zeros(num_classes)
+        per_class_fn = torch.zeros(num_classes)
+
+        for cls in range(num_classes):
+            per_class_tp[cls] = ((all_preds == cls) & (all_labels == cls)).sum().item()
+            per_class_fp[cls] = ((all_preds == cls) & (all_labels != cls)).sum().item()
+            per_class_fn[cls] = ((all_preds != cls) & (all_labels == cls)).sum().item()
+
+        per_class_precision = per_class_tp / (per_class_tp + per_class_fp + 1e-8)
+        per_class_recall = per_class_tp / (per_class_tp + per_class_fn + 1e-8)
+        per_class_f1 = 2 * (per_class_precision * per_class_recall) / (per_class_precision + per_class_recall + 1e-8)
+        balanced_accuracy = per_class_recall.mean().item()
+        macro_f1 = per_class_f1.mean().item()
+        confusion_matrix = torch.zeros((num_classes, num_classes), dtype=torch.int64)
+        for t, p in zip(all_labels, all_preds):
+            confusion_matrix[t, p] += 1
+        avg_loss = total_loss / total_samples if criterion is not None else 0.0
+
+    return EvalImbalanced(
+        loss=avg_loss,
+        accuracy=accuracy,
+        balanced_accuracy=balanced_accuracy,
+        macro_f1=macro_f1,
+        per_class_precision=per_class_precision,
+        per_class_recall=per_class_recall,
+        per_class_f1=per_class_f1,
+        confusion_matrix=confusion_matrix
+    )
