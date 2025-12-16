@@ -31,6 +31,7 @@ class OptunaExperiment():
         self.set_seed()
         self.Xtr, self.ytr, self.Xval, self.yval = self.load_data(run_config)
         self.run_config = run_config
+        self.hyperparams_to_use = None
 
         self.ROOT_DIR = Path(__file__).parent.parent
         self.CHECKPOINT_DIR = self.ROOT_DIR / "checkpoints"
@@ -100,30 +101,45 @@ class OptunaExperiment():
         --------
             float: The best validation metric achieved during training.
         """
-
-        hyperparams = {
-            "batch_size": trial.suggest_categorical("batch_size", [256]),
-            "lr": trial.suggest_float("lr", 5e-6, 5e-3, log=True),
-            "optimiser": trial.suggest_categorical("optimiser", ["adamw"]),
-            "weight_decay": trial.suggest_float("weight_decay", 1e-8, 1e-3, log=True),
-            "hidden_sizes": self.sample_hidden_sizes(trial), #
-            "dropout": trial.suggest_float("dropout", 0.0, 0.2), #
-            "scheduler": trial.suggest_categorical("scheduler", ["cosine", "none", "step_lr"]),
-            "max_epochs": self.run_config["max_epochs"],
-            "loss": "cross_entropy",
-            "label_smoothing": 0, #trial.suggest_float("label_smoothing", 0.0, 0.2),
-            "patience": 30,
-            "min_delta": 0.0,
-            "mode": "max",
-        }
-
-        # Sample scheduler-specific hyperparameters
-        if hyperparams["scheduler"] == "step_lr":
-            hyperparams["step_size"] = trial.suggest_int("step_size", 10, 50, step=10)
-            hyperparams["gamma"] = trial.suggest_float("gamma", 0.1, 0.9)
-        elif hyperparams["scheduler"] == "cosine":
+        if self.hyperparams_to_use is not None:
+            hyperparams = self.hyperparams_to_use
+            # Reconstruct hidden_sizes list if needed
+            if "num_layers" in hyperparams:
+                hyperparams["hidden_sizes"] = []
+                for i in range(hyperparams["num_layers"]):
+                    layer_size = hyperparams[f"layer_{i+1}_size"]
+                    hyperparams["hidden_sizes"].append(layer_size)
+            # Set unsearched hyperparameters to default values
             hyperparams["max_epochs"] = self.run_config["max_epochs"]
-            hyperparams["eta_min"] = trial.suggest_float("eta_min", 1e-7, 1e-5, log=True)
+            hyperparams["loss"] = "cross_entropy"
+            hyperparams["label_smoothing"] = 0.0
+            hyperparams["patience"] = 30
+            hyperparams["min_delta"] = 0.0
+            hyperparams["mode"] = "max"
+        else:
+            hyperparams = {
+                "batch_size": trial.suggest_categorical("batch_size", [256]),
+                "lr": trial.suggest_float("lr", 5e-6, 5e-3, log=True),
+                "optimiser": trial.suggest_categorical("optimiser", ["adamw"]),
+                "weight_decay": trial.suggest_float("weight_decay", 1e-8, 1e-3, log=True),
+                "hidden_sizes": self.sample_hidden_sizes(trial), #
+                "dropout": trial.suggest_float("dropout", 0.0, 0.2), #
+                "scheduler": trial.suggest_categorical("scheduler", ["cosine", "none", "step_lr"]),
+                "max_epochs": self.run_config["max_epochs"],
+                "loss": "cross_entropy",
+                "label_smoothing": 0, #trial.suggest_float("label_smoothing", 0.0, 0.2),
+                "patience": 30,
+                "min_delta": 0.0,
+                "mode": "max",
+            }
+
+            # Sample scheduler-specific hyperparameters
+            if hyperparams["scheduler"] == "step_lr":
+                hyperparams["step_size"] = trial.suggest_int("step_size", 10, 50, step=10)
+                hyperparams["gamma"] = trial.suggest_float("gamma", 0.1, 0.9)
+            elif hyperparams["scheduler"] == "cosine":
+                hyperparams["max_epochs"] = self.run_config["max_epochs"]
+                hyperparams["eta_min"] = trial.suggest_float("eta_min", 1e-7, 1e-5, log=True)
 
         # Must set seed before building loaders to ensure reproducibility
         self.set_seed()
@@ -141,10 +157,22 @@ class OptunaExperiment():
         early_stopper = EarlyStopper(mode = hyperparams["mode"],
                                     patience = hyperparams["patience"],
                                     min_delta = hyperparams["min_delta"])
-        checkpointer = ModelCheckpointer(dirpath = self.CHECKPOINT_DIR / self.run_config["experiment_name"],
+        if self.dir_suffix is not None:
+            dirpath = self.CHECKPOINT_DIR / self.run_config["experiment_name"] / self.dir_suffix
+            if not dirpath.exists():
+                dirpath.mkdir(parents=True, exist_ok=True)
+        else:
+            dirpath = self.CHECKPOINT_DIR / self.run_config["experiment_name"]
+
+        if self.trial_name_suffix is not None:
+            filename = f"best_model_run_{trial.number}_{self.trial_name_suffix}.pt"
+        else:
+            filename = f"best_model_run_{trial.number}.pt"
+
+        checkpointer = ModelCheckpointer(dirpath = dirpath,
                                         mode = hyperparams["mode"],
                                         min_delta= hyperparams["min_delta"],
-                                        filename = f"best_model_run_{trial.number}.pt")
+                                        filename = filename)
 
         results = train_one_run(model = model,
                                 train_loader = tr_loader,
@@ -178,6 +206,10 @@ class OptunaExperiment():
         --------
             None
         """
+
+        self.dir_suffix = None
+        self.hyperparams_to_use = None
+        self.trial_name_suffix = None
 
         # Put Optuna artifacts in a predictable location.
         optuna_dir = (self.ROOT_DIR / "optuna").resolve()
@@ -232,3 +264,164 @@ class OptunaExperiment():
         print("  Params: ")
         for key, value in trial.params.items():
             print(f"    {key}: {value}")
+
+    def check_reproducibility(self, trial_number: int, storage_url: Optional[str] = None, use_journal: bool = False):
+        """
+        Check reproducibility of a given trial by re-running it with the same hyperparameters.
+
+        Args:
+        -----
+            trial_number (int): The trial number to reproduce.
+            storage_url (Optional[str]): If provided, overrides the default storage (e.g. a Postgres URL).
+            use_journal (bool): If True and storage_url is None, use file-based JournalStorage
+                (recommended for multi-process on a single machine / NFS). If False, uses SQLite.
+
+        Returns:
+        --------
+            None
+        """
+
+        self.dir_suffix = f"repro_trial_{trial_number}"
+        self.trial_name_suffix = None
+
+        if storage_url is None:
+            if use_journal:
+                journal_path = (self.ROOT_DIR / "optuna" / "optuna_journal.log").resolve()
+                storage = optuna.storages.JournalStorage(
+                    optuna.storages.JournalFileStorage(str(journal_path))
+                )
+            else:
+                db_path = (self.ROOT_DIR / "optuna" / "optunadb.sqlite3").resolve()
+                storage = optuna.storages.RDBStorage(
+                    url=f"sqlite:///{db_path}",
+                    engine_kwargs={"connect_args": {"timeout": 60}},
+                )
+        else:
+            storage = storage_url
+
+        study = optuna.load_study(
+            study_name=self.run_config["experiment_name"],
+            storage=storage,
+        )
+        load_trial = study.trials[trial_number]
+        self.hyperparams_to_use = load_trial.params
+
+        retry_study = optuna.create_study(
+            direction="maximize",
+            study_name=f"{self.run_config['experiment_name']}_repro_{trial_number}",
+            storage=storage,
+            load_if_exists=True,
+        )
+
+        trial = retry_study.ask()
+
+        print(f"Re-running trial {trial_number} with hyperparameters:")
+        for key, value in self.hyperparams_to_use.items():
+            print(f"    {key}: {value}")
+
+        self.objective(trial)
+
+
+    def determine_stable_best(self, num_to_test: int = 10, num_repeats: int = 10, storage_url: Optional[str] = None, use_journal: bool = False) -> tuple[dict, dict]:
+        """
+        Determine the most stable best trial by re-running the best trials multiple times.
+
+        Args:
+        -----
+            num_to_test (int): Number of top trials to test for stability.
+            num_repeats (int): Number of times to re-run each trial.
+            storage_url (Optional[str]): If provided, overrides the default storage (e.g. a Postgres URL).
+            use_journal (bool): If True and storage_url is None, use file-based JournalStorage
+                (recommended for multi-process on a single machine / NFS). If False, uses SQLite.
+
+        Returns:
+        --------
+            tuple: A tuple containing two dictionaries:
+                - stability_results (dict): Raw results of all re-runs for each trial.
+                - processed_results (dict): Processed statistics (mean, std dev, errors) for each trial.
+        """
+
+        self.dir_suffix = "stability_tests"
+
+        if storage_url is None:
+            if use_journal:
+                journal_path = (self.ROOT_DIR / "optuna" / "optuna_journal.log").resolve()
+                storage = optuna.storages.JournalStorage(
+                    optuna.storages.JournalFileStorage(str(journal_path))
+                )
+            else:
+                db_path = (self.ROOT_DIR / "optuna" / "optunadb.sqlite3").resolve()
+                storage = optuna.storages.RDBStorage(
+                    url=f"sqlite:///{db_path}",
+                    engine_kwargs={"connect_args": {"timeout": 60}},
+                )
+        else:
+            storage = storage_url
+
+        study = optuna.load_study(
+            study_name=self.run_config["experiment_name"],
+            storage=storage,
+        )
+
+        retries_study = optuna.create_study(
+            direction="maximize",
+            study_name=f"{self.run_config['experiment_name']}_stability_test",
+            pruner=optuna.pruners.NopPruner(),
+            storage=storage,
+            load_if_exists=True,
+        )
+
+        sorted_trials = sorted(study.trials, key=lambda t: t.value if t.value is not None else -np.inf, reverse=True)
+        top_trials = sorted_trials[:num_to_test]
+
+        stability_results = {}
+
+        for load_trial in top_trials:
+            run_seed = self.run_config.get("seed", 42)
+            self.hyperparams_to_use = load_trial.params
+            trial_values = []
+            for i in range(num_repeats):
+                self.trial_name_suffix = f"stability_{load_trial.number}_{i+1}"
+                trial = retries_study.ask()
+                self.seed = run_seed
+                trial.set_user_attr("reproduced_from", load_trial.number)
+                trial.set_user_attr("reproduce_seed", run_seed)
+
+                try:
+                    value = self.objective(trial)
+                except optuna.TrialPruned:
+                    retries_study.tell(trial, state=optuna.trial.TrialState.PRUNED)
+                    continue
+                retries_study.tell(trial, value)
+
+                trial_values.append(value)
+                run_seed += 1
+            stability_results[load_trial.number] = trial_values
+
+        processed_results = {}
+        for trial_num, values in stability_results.items():
+            mean_val = np.mean(values)
+            std_val = np.std(values)
+            mean_std_error = std_val / np.sqrt(len(values))
+            error_on_std = np.std(values) / np.sqrt(2 * (len(values) - 1))
+            print(f"Trial {trial_num}: Mean Value = {mean_val:.4f} ± {mean_std_error:.4f}, Std Dev = {std_val:.4f} ± {error_on_std:.4f} over {len(values)} runs")
+            processed_trial_results = {
+                'mean': mean_val,
+                'std_dev': std_val,
+                'mean_std_error': mean_std_error,
+                'error_on_std': error_on_std,
+                'num_runs': len(values)
+            }
+            processed_results[trial_num] = processed_trial_results
+
+        # store stability_results and processed_results as npz files
+        stability_path = self.ROOT_DIR / "optuna" / f"{self.run_config['experiment_name']}_stability_results.npz"
+        processed_path = self.ROOT_DIR / "optuna" / f"{self.run_config['experiment_name']}_processed_stability_results.npz"
+        if not stability_path.parent.exists():
+            stability_path.parent.mkdir(parents=True, exist_ok=True)
+        np.savez(stability_path, **stability_results)
+        np.savez(processed_path, **processed_results)
+        print(f"Stability results saved to: {stability_path}")
+        print(f"Processed results saved to: {processed_path}")
+
+        return stability_results, processed_results

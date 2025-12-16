@@ -90,7 +90,7 @@ def train_one_run(model: torch.nn.Module,
                 raise optuna.TrialPruned()
 
         if early_stopper is not None and early_stopper.step(val_target_value):
-            print(f"Early stopping at epoch {epoch+1}")
+            # print(f"Early stopping at epoch {epoch+1}")
             break
 
         best_val = val_metric if (best_val is None) else best_val

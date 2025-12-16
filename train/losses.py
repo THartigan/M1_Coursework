@@ -1,15 +1,29 @@
 import torch
 from torch import Tensor
+from torch.nn.functional import pairwise_distance
 
 class TripletLoss(torch.nn.Module):
     """
     Triplet loss function
 
     """
+    def __init__(self, alpha: float = 1.0):
+        """
+        Initialise the TripletLoss module.
 
-    def forward(input: Tensor, target_p: Tensor, target_n: Tensor) -> Tensor:
+        Args:
+        -----
+            alpha (float): Margin parameter for the triplet loss.
+        """
+        super(TripletLoss, self).__init__()
+        self.alpha = alpha
+
+    def forward(self, input: Tensor, target_p: Tensor, target_n: Tensor) -> Tensor:
         """Runs the forward pass."""
-        distance_positive = torch.nn.functional.pair
+        distance_positive = pairwise_distance(input, target_p, p=1, eps=0.0)
+        distance_negative = pairwise_distance(input, target_n, p=1, eps=0.0)
+        losses = torch.relu(distance_positive - distance_negative + self.alpha)
+        return losses.mean()
 
 def build_loss(h: dict):
     """
@@ -37,6 +51,9 @@ def build_loss(h: dict):
     elif loss_name == 'cross_entropy':
         label_smoothing = h.get('label_smoothing', 0.0)
         loss_fn = torch.nn.CrossEntropyLoss(label_smoothing=label_smoothing)
+    elif loss_name == 'triplet':
+        alpha = h.get('triplet_alpha', 1.0)
+        loss_fn = TripletLoss(alpha=alpha)
     else:
         raise ValueError(f"Unknown loss function name: {loss_name}")
 
