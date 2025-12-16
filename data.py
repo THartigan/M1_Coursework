@@ -121,7 +121,7 @@ def produce_val_set(Xtr, ytr, val_size=0.2, random_state=42):
     return X_train, y_train, X_val, y_val
 
 def build_loaders(*datasets, batch_size: int = 64, shuffle: bool = True,
-                  weighted_sampler: bool = False):
+                  weighted_sampler: bool = False, num_workers: int = 8, seed: int = 42) -> list[DataLoader]:
     """
     Build PyTorch DataLoaders for the given datasets.
     Args:
@@ -149,12 +149,15 @@ def build_loaders(*datasets, batch_size: int = 64, shuffle: bool = True,
             samples_weight = torch.from_numpy(sample_weights).double()
             sampler = WeightedRandomSampler(samples_weight, len(samples_weight), # type: ignore
                                             replacement=True,
-                                            generator=torch.Generator().manual_seed(42))
+                                            generator=torch.Generator().manual_seed(seed))
             loader = DataLoader(dataset,
                                 batch_size=batch_size,
                                 shuffle=shuffle,
-                                sampler=sampler if weighted_sampler else None)
+                                sampler=sampler if weighted_sampler else None,
+                                num_workers=num_workers,
+                                generator=torch.Generator().manual_seed(seed))
         else:
-            loader = DataLoader(dataset, batch_size=batch_size, shuffle=shuffle)
+            loader = DataLoader(dataset, batch_size=batch_size, shuffle=shuffle, num_workers=num_workers,
+                                generator=torch.Generator().manual_seed(seed))
         loaders.append(loader)
     return loaders

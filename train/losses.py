@@ -1,4 +1,15 @@
 import torch
+from torch import Tensor
+
+class TripletLoss(torch.nn.Module):
+    """
+    Triplet loss function
+
+    """
+
+    def forward(input: Tensor, target_p: Tensor, target_n: Tensor) -> Tensor:
+        """Runs the forward pass."""
+        distance_positive = torch.nn.functional.pair
 
 def build_loss(h: dict):
     """

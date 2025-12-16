@@ -16,6 +16,7 @@ def train_one_run(model: torch.nn.Module,
                   evaluator: Callable,
                   early_stopper: EarlyStopper | None = None,
                   checkpointer: ModelCheckpointer | None = None,
+                  val_target: str = "f1_macro",
                   trial: optuna.Trial | None = None):
     """
     Train the model for one run.
@@ -61,8 +62,19 @@ def train_one_run(model: torch.nn.Module,
                                num_classes=run_config.get('num_classes', 10),
                                criterion=criterion)
 
+        if val_target == "f1_macro":
+            val_target_value = val_metric.macro_f1
+        elif val_target == "accuracy":
+            val_target_value = val_metric.accuracy
+        elif val_target == "loss":
+            val_target_value = val_metric.loss
+        elif val_target == "balanced_accuracy":
+            val_target_value = val_metric.balanced_accuracy
+        else:
+            raise ValueError(f"Unknown val_target: {val_target}")
+
         if checkpointer is not None:
-            checkpointer.step(val_metric.macro_f1,
+            checkpointer.step(val_target_value,
                               model,
                               optimiser,
                               scheduler,
@@ -73,17 +85,17 @@ def train_one_run(model: torch.nn.Module,
             scheduler.step()
 
         if trial is not None:
-            trial.report(val_metric, step=epoch)
+            trial.report(val_target_value, step=epoch)
             if trial.should_prune():
                 raise optuna.TrialPruned()
 
-        if early_stopper is not None and early_stopper.step(val_metric.macro_f1):
+        if early_stopper is not None and early_stopper.step(val_target_value):
             print(f"Early stopping at epoch {epoch+1}")
             break
 
         best_val = val_metric if (best_val is None) else best_val
-        print(f"Epoch {epoch+1}/{num_epochs}, Validation Macro F1: {\
-            val_metric.macro_f1:.4f}")
+        # print(f"Epoch {epoch+1}/{num_epochs}, Validation Macro F1: {\
+        #     val_metric.macro_f1:.4f}")
 
     return {
         'best_val_metric': early_stopper.best if early_stopper is not None
