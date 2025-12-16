@@ -1,9 +1,12 @@
 from typing import Callable
-from .callbacks import EarlyStopper, ModelCheckpointer
+from train.callbacks import EarlyStopper, ModelCheckpointer
 import torch
 import optuna
 from dataclasses import dataclass
 from typing import Optional, Any
+from model.models import FCModel
+from pathlib import Path
+from train.losses import build_loss
 
 def train_one_run(model: torch.nn.Module,
                   train_loader: torch.utils.data.DataLoader,
@@ -196,3 +199,63 @@ def evaluate_imbalanced_multiclass(model: torch.nn.Module,
         per_class_f1=per_class_f1,
         confusion_matrix=confusion_matrix
     )
+
+def eval_from_checkpoint(checkpoint_path: Path,
+                         model_class: type,
+                         data_loader: torch.utils.data.DataLoader,
+                         device: str,
+                         num_classes: int) -> EvalImbalanced:
+    """
+    Load a model from checkpoint and evaluate it.
+
+    Args:
+    -----
+        checkpoint_path (str): Path to the model checkpoint.
+        model (torch.nn.Module): The neural network model architecture.
+        data_loader (torch.utils.data.DataLoader): DataLoader for evaluation data.
+        device (str): Device to run the evaluation on ('cpu', 'mps' or 'cuda').
+        num_classes (int): Number of classes in the classification task.
+        criterion (torch.nn.Module | None): Loss function to compute loss during\
+              evaluation.
+
+    Returns:
+    --------
+        EvalImbalanced: Evaluation metrics for imbalanced multiclass classification.
+    """
+
+    checkpoint = torch.load(checkpoint_path, weights_only=False)
+    hyperparams = checkpoint.get('hyperparameters', {})
+
+    if model_class == FCModel:
+        def construct_hidden_sizes(hyperparameters: dict) -> list[int]:
+            hidden_sizes = []
+            num_hidden_layers = hyperparameters.get('num_layers', 2)
+            for i in range(num_hidden_layers):
+                hidden_sizes.append(hyperparameters.get(f'layer_{i+1}_size', 128))
+            return hidden_sizes
+
+        hidden_sizes = construct_hidden_sizes(hyperparams)
+        model = model_class(hidden_sizes=hidden_sizes,
+                            input_size=checkpoint['run_config'].get('input_size', [28,28,1]),
+                            output_size=checkpoint['run_config'].get('num_classes', 10),
+                            dropout=hyperparams.get('dropout', 0.0))
+        # warn if using defaults
+        if 'input_size' not in checkpoint['run_config']:
+            print("Warning: Using default input size for FCModel during evaluation.")
+        if 'num_classes' not in checkpoint['run_config']:
+            print("Warning: Using default num_classes for FCModel during evaluation.")
+        if 'dropout' not in hyperparams:
+            print("Warning: Using default dropout for FCModel during evaluation.")
+    else:
+        raise NotImplementedError("Model class not supported in eval_from_checkpoint.")
+
+    model.load_state_dict(checkpoint['model_state_dict'])
+    model.to(device)
+
+    criterion = build_loss(hyperparams)
+
+    return evaluate_imbalanced_multiclass(model,
+                                         data_loader,
+                                         device,
+                                         num_classes,
+                                         criterion)

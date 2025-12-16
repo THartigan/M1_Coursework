@@ -89,6 +89,8 @@ class ModelCheckpointer:
     min_delta: float = 0.0
     best_path: Path | None = None
     best_extra: dict | None = None
+    hyperparameters: dict | None = None
+    run_config: dict | None = None
 
     def __post_init__(self):
         """
@@ -146,6 +148,10 @@ class ModelCheckpointer:
             checkpoint['optimiser_state_dict'] = optimiser.state_dict()
         if scheduler is not None:
             checkpoint['scheduler_state_dict'] = scheduler.state_dict()
+        if self.hyperparameters is not None:
+            checkpoint['hyperparameters'] = self.hyperparameters
+        if self.run_config is not None:
+            checkpoint['run_config'] = self.run_config
         if extra is not None:
             checkpoint["extra"] = extra
             self.best_extra = extra

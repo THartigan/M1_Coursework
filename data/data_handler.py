@@ -5,6 +5,9 @@ from torchvision import transforms
 from torch.utils.data import ConcatDataset
 import torch
 from torch.utils.data import DataLoader, TensorDataset, WeightedRandomSampler
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).parent.parent
 def load_train_dataset(name: str = "local", val_size: float = 0.2) -> tuple[np.ndarray,
     np.ndarray, np.ndarray, np.ndarray]:
     """
@@ -22,7 +25,7 @@ def load_train_dataset(name: str = "local", val_size: float = 0.2) -> tuple[np.n
         yval (np.ndarray): Validation labels.
     """
     if name == "local":
-        dtr = np.load('handwritten-dataset-tjh200-train.npz')
+        dtr = np.load(ROOT_DIR / 'handwritten-dataset-tjh200-train.npz')
         Xtr, ytr = dtr['images'], dtr['label']
         Xtr, ytr, Xval, yval = produce_val_set(Xtr, ytr, val_size=val_size)
         return Xtr, ytr, Xval, yval
@@ -36,7 +39,7 @@ def load_train_dataset(name: str = "local", val_size: float = 0.2) -> tuple[np.n
             transforms.ToTensor()
         ])
 
-        trainset = torchvision.datasets.CIFAR10(root='./data', train=True,
+        trainset = torchvision.datasets.CIFAR10(root='./datasets', train=True,
                                                 download=True, transform=transform)
         # Reshape data to (H, W, C)
         Xtr = np.array([np.transpose(np.array(img), (1, 2, 0)) for img, _ in trainset])
@@ -60,7 +63,7 @@ def load_test_dataset(name: str = "local") -> tuple[np.ndarray, np.ndarray]:
     """
 
     if name == "local":
-        dtest = np.load('handwritten-dataset-tjh200-test.npz')
+        dtest = np.load(ROOT_DIR / 'handwritten-dataset-tjh200-test.npz')
         Xtest, ytest = dtest['images'], dtest['label']
         return Xtest, ytest
 
@@ -70,9 +73,9 @@ def load_test_dataset(name: str = "local") -> tuple[np.ndarray, np.ndarray]:
             transforms.ToTensor()
         ])
 
-        mnist_train = torchvision.datasets.MNIST(root='./data', train=True,
+        mnist_train = torchvision.datasets.MNIST(root='./datasets', train=True,
                                                 download=True, transform=transform)
-        mnist_test = torchvision.datasets.MNIST(root='./data', train=False,
+        mnist_test = torchvision.datasets.MNIST(root='./datasets', train=False,
                                                download=True, transform=transform)
         mnist_full = ConcatDataset([mnist_train, mnist_test])
 
@@ -87,7 +90,7 @@ def load_test_dataset(name: str = "local") -> tuple[np.ndarray, np.ndarray]:
             transforms.ToTensor()
         ])
 
-        testset = torchvision.datasets.CIFAR10(root='./data', train=False,
+        testset = torchvision.datasets.CIFAR10(root='./datasets', train=False,
                                                download=True, transform=transform)
         # Reshape data to (H, W, C)
         Xtest = np.array([np.transpose(np.array(img), (1, 2, 0)) for img, _ in testset])

@@ -5,13 +5,14 @@ import torch
 import os
 from typing import Optional
 
-import data
+import data.data_handler as data_handler
 from train.training import train_one_run, evaluate_imbalanced_multiclass
 from model.models import FCModel
 from train.optimisers import build_optimiser, build_scheduler
 from train.losses import build_loss
 from train.callbacks import EarlyStopper, ModelCheckpointer
 from pathlib import Path
+import shutil
 
 
 class OptunaExperiment():
@@ -66,7 +67,7 @@ class OptunaExperiment():
             tuple: Loaded datasets (Xtr, ytr, Xval, yval).
         """
         # Load datasets and build data loaders
-        return data.load_train_dataset(name=run_config["dataset_name"],
+        return data_handler.load_train_dataset(name=run_config["dataset_name"],
                                        val_size=run_config["val_size"])
 
     def sample_hidden_sizes(self, trial: optuna.Trial) -> list:
@@ -88,6 +89,9 @@ class OptunaExperiment():
             layer_size = trial.suggest_categorical(f"layer_{i+1}_size", [8, 16, 32, 64, 128, 256, 512])
             hidden_sizes.append(layer_size)
         return hidden_sizes
+
+    def load_and_eval_model(self, model_path: Path, device: str = "cpu") -> float:
+        pass
 
     def objective(self, trial: optuna.Trial):
         """
@@ -144,9 +148,9 @@ class OptunaExperiment():
         # Must set seed before building loaders to ensure reproducibility
         self.set_seed()
 
-        tr_loader = data.build_loaders((self.Xtr, self.ytr), batch_size=hyperparams["batch_size"],
+        tr_loader = data_handler.build_loaders((self.Xtr, self.ytr), batch_size=hyperparams["batch_size"],
                                shuffle=False, weighted_sampler=True, seed=self.run_config.get("seed", 42))[0]
-        val_loader = data.build_loaders((self.Xval, self.yval), batch_size=hyperparams["batch_size"],
+        val_loader = data_handler.build_loaders((self.Xval, self.yval), batch_size=hyperparams["batch_size"],
                                         shuffle=True, seed=self.run_config.get("seed", 42))[0]
 
         model = FCModel(hyperparams["hidden_sizes"], dropout=hyperparams["dropout"])
@@ -172,7 +176,14 @@ class OptunaExperiment():
         checkpointer = ModelCheckpointer(dirpath = dirpath,
                                         mode = hyperparams["mode"],
                                         min_delta= hyperparams["min_delta"],
-                                        filename = filename)
+                                        filename = filename,
+                                        hyperparameters= hyperparams,
+                                        run_config= self.run_config)
+
+        # Check if the model file already exists to skip training
+        if checkpointer.best_path.exists(): # type: ignore
+            print(f"Trial {trial.number}: Model already exists at {checkpointer.best_path}, skipping training.")
+            return 0.0  # or load the model and evaluate to get the actual metric
 
         results = train_one_run(model = model,
                                 train_loader = tr_loader,
@@ -322,9 +333,17 @@ class OptunaExperiment():
         self.objective(trial)
 
 
-    def determine_stable_best(self, num_to_test: int = 10, num_repeats: int = 10, storage_url: Optional[str] = None, use_journal: bool = False) -> tuple[dict, dict]:
+    def determine_stable_best(self, num_to_test: int = 10, num_repeats: int = 10, storage_url: Optional[str] = None, use_journal: bool = False) -> tuple[Path, optuna.trial.FrozenTrial]:
         """
         Determine the most stable best trial by re-running the best trials multiple times.
+        Takes the top `num_to_test` trials from the original study and re-runs each trial
+        `num_repeats` times, collecting the validation metrics.
+        Collects statistics on the results to identify the most stable best trial.
+        Uses the "judge metric" defined as the lower bound of the 95% confidence interval
+        around the mean validation metric to rank stability.
+        Saves raw and processed results to .npz files.
+        Saves the most stable best model to a dedicated file.
+        Returns the raw and processed results along with the path to the most stable best model.
 
         Args:
         -----
@@ -336,9 +355,10 @@ class OptunaExperiment():
 
         Returns:
         --------
-            tuple: A tuple containing two dictionaries:
-                - stability_results (dict): Raw results of all re-runs for each trial.
-                - processed_results (dict): Processed statistics (mean, std dev, errors) for each trial.
+            tuple: (stability_results, processed_results, dest_model_path)
+                stability_results (dict): Raw validation metrics for each trial and repeat.
+                processed_results (dict): Processed statistics for each trial.
+                dest_model_path (Path): Path to the most stable best model file.
         """
 
         self.dir_suffix = "stability_tests"
@@ -376,27 +396,49 @@ class OptunaExperiment():
 
         stability_results = {}
 
+        j = 0
         for load_trial in top_trials:
             run_seed = self.run_config.get("seed", 42)
             self.hyperparams_to_use = load_trial.params
             trial_values = []
             for i in range(num_repeats):
                 self.trial_name_suffix = f"stability_{load_trial.number}_{i+1}"
-                trial = retries_study.ask()
-                self.seed = run_seed
-                trial.set_user_attr("reproduced_from", load_trial.number)
-                trial.set_user_attr("reproduce_seed", run_seed)
 
-                try:
-                    value = self.objective(trial)
-                except optuna.TrialPruned:
-                    retries_study.tell(trial, state=optuna.trial.TrialState.PRUNED)
-                    continue
-                retries_study.tell(trial, value)
+                # Just evaluate models if they already exist
+                model_path = self.CHECKPOINT_DIR / self.run_config["experiment_name"] / self.dir_suffix / f"best_model_run_{j}_stability_{load_trial.number}_{i+1}.pt"
+                if model_path.exists():
+                    checkpoint = torch.load(model_path, weights_only=False)
+                    val_metrics = checkpoint['extra']['best_full_metrics']
+                    if self.run_config["val_target"] == "f1_macro":
+                        value = val_metrics.macro_f1
+                    elif self.run_config["val_target"] == "accuracy":
+                        value = val_metrics.accuracy
+                    elif self.run_config["val_target"] == "loss":
+                        value = val_metrics.loss
+                    elif self.run_config["val_target"] == "balanced_accuracy":
+                        value = val_metrics.balanced_accuracy
+                    else:
+                        raise ValueError(f"Unknown val_target: {self.run_config['val_target']}")
+                    trial_values.append(value)
+                else:
+                    # print(f"Model at: {model_path} does not exist, proceeding to run trial.")
+                    trial = retries_study.ask()
+                    self.seed = run_seed
+                    trial.set_user_attr("reproduced_from", load_trial.number)
+                    trial.set_user_attr("reproduce_seed", run_seed)
 
-                trial_values.append(value)
+                    try:
+                        self.run_config["seed"] = run_seed
+                        value = self.objective(trial)
+                    except optuna.TrialPruned:
+                        retries_study.tell(trial, state=optuna.trial.TrialState.PRUNED)
+                        continue
+                    retries_study.tell(trial, value)
+                    trial_values.append(value)
+
                 run_seed += 1
-            stability_results[load_trial.number] = trial_values
+                j += 1
+            stability_results[str(load_trial.number)] = trial_values
 
         processed_results = {}
         for trial_num, values in stability_results.items():
@@ -410,9 +452,10 @@ class OptunaExperiment():
                 'std_dev': std_val,
                 'mean_std_error': mean_std_error,
                 'error_on_std': error_on_std,
-                'num_runs': len(values)
+                'num_runs': len(values),
+                'judge_metric': mean_val - 1.96 * mean_std_error, # 95% CI lower bound
             }
-            processed_results[trial_num] = processed_trial_results
+            processed_results[str(trial_num)] = processed_trial_results
 
         # store stability_results and processed_results as npz files
         stability_path = self.ROOT_DIR / "optuna" / f"{self.run_config['experiment_name']}_stability_results.npz"
@@ -421,7 +464,27 @@ class OptunaExperiment():
             stability_path.parent.mkdir(parents=True, exist_ok=True)
         np.savez(stability_path, **stability_results)
         np.savez(processed_path, **processed_results)
-        print(f"Stability results saved to: {stability_path}")
-        print(f"Processed results saved to: {processed_path}")
+        print(f"Saved raw stability results to: {stability_path}")
+        print(f"Saved processed results to: {processed_path}")
 
-        return stability_results, processed_results
+        best_hyperp_set = max(processed_results.items(), key=lambda x: x[1]['judge_metric'])
+        print(f"Most stable best hyperparameter set: {best_hyperp_set[0]} with Judge Metric = {best_hyperp_set[1]['judge_metric']:.4f}")
+
+        # Take the median run as representative
+        best_trial_values = stability_results[best_hyperp_set[0]]
+        median_index = np.argsort(best_trial_values)[len(best_trial_values) // 2]
+
+        stability_run_number = median_index + list(stability_results.keys()).index(best_hyperp_set[0]) * num_repeats
+        # Copy the corresponding model to a dedicated best_model_run file
+        source_model_path = self.CHECKPOINT_DIR / self.run_config["experiment_name"] / self.dir_suffix / f"best_model_run_{stability_run_number}_stability_{best_hyperp_set[0]}_{median_index+1}.pt"
+        print(f"Source model path for most stable best trial: {source_model_path}")
+        dest_model_path = self.ROOT_DIR / f"best_model_q1.pt"
+        if source_model_path.exists():
+            shutil.copyfile(source_model_path, dest_model_path)
+            print(f"Copied most stable best model to: {dest_model_path}")
+
+        # optuna_experiment_name = f"{self.run_config['experiment_name']}_stability_test"
+
+        best_trial = retries_study.trials[stability_run_number]
+
+        return dest_model_path, best_trial
