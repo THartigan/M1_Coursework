@@ -55,6 +55,7 @@ class OptunaExperiment():
         torch.backends.cudnn.deterministic = True
         torch.backends.cudnn.benchmark = False
         torch.use_deterministic_algorithms(True)
+        print("Random seed set to:", self.seed)
 
     def load_data(self, run_config: dict):
         """
@@ -149,9 +150,9 @@ class OptunaExperiment():
         self.set_seed()
 
         tr_loader = data_handler.build_loaders((self.Xtr, self.ytr), batch_size=hyperparams["batch_size"],
-                               shuffle=False, weighted_sampler=True, seed=self.run_config.get("seed", 42))[0]
+                               shuffle=False, weighted_sampler=True, seed=self.seed)[0]
         val_loader = data_handler.build_loaders((self.Xval, self.yval), batch_size=hyperparams["batch_size"],
-                                        shuffle=True, seed=self.run_config.get("seed", 42))[0]
+                                        shuffle=True, seed=self.seed)[0]
 
         model = FCModel(hyperparams["hidden_sizes"], dropout=hyperparams["dropout"])
         optimiser = build_optimiser(model, hyperparams)
@@ -173,17 +174,32 @@ class OptunaExperiment():
         else:
             filename = f"best_model_run_{trial.number}.pt"
 
+        # make sure run_config correctly tracks current seed for reproducibility
+        current_run_config = self.run_config.copy()
+        current_run_config["seed"] = self.seed
+
         checkpointer = ModelCheckpointer(dirpath = dirpath,
                                         mode = hyperparams["mode"],
                                         min_delta= hyperparams["min_delta"],
                                         filename = filename,
                                         hyperparameters= hyperparams,
-                                        run_config= self.run_config)
+                                        run_config= current_run_config)
 
         # Check if the model file already exists to skip training
         if checkpointer.best_path.exists(): # type: ignore
             print(f"Trial {trial.number}: Model already exists at {checkpointer.best_path}, skipping training.")
-            return 0.0  # or load the model and evaluate to get the actual metric
+            checkpoint = torch.load(checkpointer.best_path, weights_only=False) # type: ignore
+            val_metrics = checkpoint['extra']['best_full_metrics']
+            if self.run_config["val_target"] == "f1_macro":
+                return val_metrics.macro_f1
+            elif self.run_config["val_target"] == "accuracy":
+                return val_metrics.accuracy
+            elif self.run_config["val_target"] == "loss":
+                return val_metrics.loss
+            elif self.run_config["val_target"] == "balanced_accuracy":
+                return val_metrics.balanced_accuracy
+            else:
+                raise ValueError(f"Unknown val_target: {self.run_config['val_target']}")
 
         results = train_one_run(model = model,
                                 train_loader = tr_loader,
@@ -201,7 +217,7 @@ class OptunaExperiment():
 
         return results["best_val_metric"]
 
-    def run(self, n_trials: int, n_jobs: int = 1, storage_url: Optional[str] = None, use_journal: bool = False, use_tpe: bool = False):
+    def run(self, n_trials: int, n_jobs: int = 1, storage_url: Optional[str] = None, use_journal: bool = True, use_tpe: bool = False):
         """
         Run the Optuna hyperparameter optimization experiment.
 
@@ -221,6 +237,7 @@ class OptunaExperiment():
         self.dir_suffix = None
         self.hyperparams_to_use = None
         self.trial_name_suffix = None
+        self.seed = self.run_config.get("seed", 42)
 
         # Put Optuna artifacts in a predictable location.
         optuna_dir = (self.ROOT_DIR / "optuna").resolve()
@@ -250,9 +267,9 @@ class OptunaExperiment():
         print("PID:", os.getpid())
 
         if use_tpe:
-            sampler = optuna.samplers.TPESampler(n_startup_trials=int(n_trials * 0.5), seed=self.run_config.get("seed", None))
+            sampler = optuna.samplers.TPESampler(n_startup_trials=int(n_trials * 0.5), seed=self.seed)
         else:
-            sampler = optuna.samplers.RandomSampler(seed=self.run_config.get("seed", None))
+            sampler = optuna.samplers.RandomSampler(seed=self.seed)
 
         study = optuna.create_study(
             direction="maximize",
@@ -276,24 +293,26 @@ class OptunaExperiment():
         for key, value in trial.params.items():
             print(f"    {key}: {value}")
 
-    def check_reproducibility(self, trial_number: int, storage_url: Optional[str] = None, use_journal: bool = False):
+    def check_reproducibility(self, hyperparams: dict, run_config: dict, use_journal: bool = True, storage_url: Optional[str] = None) -> tuple[optuna.trial.FrozenTrial, Path]:
         """
         Check reproducibility of a given trial by re-running it with the same hyperparameters.
 
         Args:
         -----
-            trial_number (int): The trial number to reproduce.
-            storage_url (Optional[str]): If provided, overrides the default storage (e.g. a Postgres URL).
+            hyperparams (dict): Hyperparameters to use for the trial.
+            run_config (dict): Run configuration for the experiment.
             use_journal (bool): If True and storage_url is None, use file-based JournalStorage
                 (recommended for multi-process on a single machine / NFS). If False, uses SQLite.
+            storage_url (Optional[str]): If provided, overrides the default storage (e.g. a Postgres URL).
 
         Returns:
         --------
-            None
+            optuna.trial.FrozenTrial: The re-run trial object.
         """
 
-        self.dir_suffix = f"repro_trial_{trial_number}"
+        self.dir_suffix = "retrain"
         self.trial_name_suffix = None
+        self.seed = run_config["seed"]
 
         if storage_url is None:
             if use_journal:
@@ -314,26 +333,31 @@ class OptunaExperiment():
             study_name=self.run_config["experiment_name"],
             storage=storage,
         )
-        load_trial = study.trials[trial_number]
-        self.hyperparams_to_use = load_trial.params
+
+        self.hyperparams_to_use = hyperparams
+        self.run_config = run_config
 
         retry_study = optuna.create_study(
             direction="maximize",
-            study_name=f"{self.run_config['experiment_name']}_repro_{trial_number}",
+            study_name=f"{self.run_config['experiment_name']}_reproducibility",
             storage=storage,
             load_if_exists=True,
         )
 
         trial = retry_study.ask()
 
-        print(f"Re-running trial {trial_number} with hyperparameters:")
-        for key, value in self.hyperparams_to_use.items():
-            print(f"    {key}: {value}")
+        value = self.objective(trial)
+        retry_study.tell(trial, value)
+        original_retrained_model_path = self.CHECKPOINT_DIR / self.run_config["experiment_name"] / "retrain" / f"best_model_run_{trial.number}.pt"
 
-        self.objective(trial)
+        # Copy the retrained model to a new file for clarity
+        dest_model_path = self.ROOT_DIR / f"best_model_retrained_q2.pt"
+        shutil.copyfile(original_retrained_model_path, dest_model_path)
+
+        return retry_study.trials[-1], dest_model_path
 
 
-    def determine_stable_best(self, num_to_test: int = 10, num_repeats: int = 10, storage_url: Optional[str] = None, use_journal: bool = False) -> tuple[Path, optuna.trial.FrozenTrial]:
+    def determine_stable_best(self, num_to_test: int = 10, num_repeats: int = 10, storage_url: Optional[str] = None, use_journal: bool = True) -> tuple[Path, optuna.trial.FrozenTrial]:
         """
         Determine the most stable best trial by re-running the best trials multiple times.
         Takes the top `num_to_test` trials from the original study and re-runs each trial
@@ -362,6 +386,7 @@ class OptunaExperiment():
         """
 
         self.dir_suffix = "stability_tests"
+        self.seed = self.run_config.get("seed", 42)
 
         if storage_url is None:
             if use_journal:
@@ -396,9 +421,12 @@ class OptunaExperiment():
 
         stability_results = {}
 
+        start_seed = self.seed
+        print(f"Starting stability tests from seed: {start_seed}")
+
         j = 0
         for load_trial in top_trials:
-            run_seed = self.run_config.get("seed", 42)
+            run_seed = start_seed
             self.hyperparams_to_use = load_trial.params
             trial_values = []
             for i in range(num_repeats):
@@ -428,7 +456,7 @@ class OptunaExperiment():
                     trial.set_user_attr("reproduce_seed", run_seed)
 
                     try:
-                        self.run_config["seed"] = run_seed
+                        self.seed = run_seed
                         value = self.objective(trial)
                     except optuna.TrialPruned:
                         retries_study.tell(trial, state=optuna.trial.TrialState.PRUNED)
@@ -441,6 +469,7 @@ class OptunaExperiment():
             stability_results[str(load_trial.number)] = trial_values
 
         processed_results = {}
+
         for trial_num, values in stability_results.items():
             mean_val = np.mean(values)
             std_val = np.std(values)

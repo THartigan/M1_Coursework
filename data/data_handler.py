@@ -53,9 +53,11 @@ def load_train_dataset(name: str = "local", val_size: float = 0.2) -> tuple[np.n
 def load_test_dataset(name: str = "local") -> tuple[np.ndarray, np.ndarray]:
     """
     Load test dataset based on the given name.
-    Args:
+
+    Parameters:
     -----
-        name (str): Name of the dataset to load - "local", "MNSIST", "CIFAR10".
+        name (str): Name of the dataset to load - "local", "MNIST", "CIFAR10".
+
     Returns:
     --------
         Xtest (np.ndarray): Test images.
@@ -67,7 +69,7 @@ def load_test_dataset(name: str = "local") -> tuple[np.ndarray, np.ndarray]:
         Xtest, ytest = dtest['images'], dtest['label']
         return Xtest, ytest
 
-    elif name == "MNSIST":
+    elif name == "MNIST":
         # Load the whole MNIST dataset, combining train and test sets
         transform = transforms.Compose([
             transforms.ToTensor()
