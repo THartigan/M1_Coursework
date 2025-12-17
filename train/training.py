@@ -7,6 +7,7 @@ from typing import Optional, Any
 from model.models import FCModel
 from pathlib import Path
 from train.losses import build_loss
+from torch.nn.functional import pairwise_distance
 
 def train_one_run(model: torch.nn.Module,
                   train_loader: torch.utils.data.DataLoader,
@@ -151,6 +152,171 @@ def train_one_run(model: torch.nn.Module,
         'val_losses': val_losses,
         'train_macro_f1_history': train_macro_f1_history,
         'val_macro_f1_history': val_macro_f1_history
+    }
+
+def latent_space_model_trainer(model: torch.nn.Module,
+                               train_loader: torch.utils.data.DataLoader,
+                               val_loader: torch.utils.data.DataLoader,
+                               optimiser: torch.optim.Optimizer,
+                               scheduler: Optional[Any],
+                               criterion: torch.nn.Module,
+                               device: str,
+                               run_config: dict,
+                               early_stopper: EarlyStopper | None = None,
+                               checkpointer: ModelCheckpointer | None = None,
+                               val_target: str = "loss",
+                               trial: optuna.Trial | None = None):
+    """
+    Train a model to learn a latent space with triplet-style batches.
+
+    Args:
+    -----
+        model (torch.nn.Module): Model producing embeddings.
+        train_loader (torch.utils.data.DataLoader): Yields (anchor, positive, negative, label).
+        val_loader (torch.utils.data.DataLoader): Same format as train_loader.
+        optimiser (torch.optim.Optimizer): Optimiser for training.
+        scheduler (torch.optim.lr_scheduler | None): Learning rate scheduler.
+        criterion (torch.nn.Module): Triplet loss (or compatible) function.
+        device (str): Device to run the training on ('cpu', 'mps' or 'cuda').
+        run_config (dict): Contains 'max_epochs' and any metadata to persist.
+        early_stopper (EarlyStopper | None): Early stopping utility.
+        checkpointer (ModelCheckpointer | None): Checkpoint saver.
+        val_target (str): Monitored metric, default "loss" (lower is better).
+        trial (optuna.Trial | None): For hyperparameter optimisation.
+
+    Returns:
+    --------
+        dict: Histories and best checkpoint info.
+    """
+
+    num_epochs = run_config.get('max_epochs', 50)
+    model.to(device)
+    if hasattr(criterion, 'to'):
+        criterion.to(device)
+
+    def _compute_triplet_step(anchor: torch.Tensor,
+                              positive: torch.Tensor,
+                              negative: torch.Tensor):
+        """Run model forward on a triplet and return loss and mean distances."""
+        a_emb = model(anchor)
+        p_emb = model(positive)
+        n_emb = model(negative)
+        loss_val = criterion(a_emb, p_emb, n_emb)
+        with torch.no_grad():
+            d_pos = pairwise_distance(a_emb, p_emb, p=2).mean().item()
+            d_neg = pairwise_distance(a_emb, n_emb, p=2).mean().item()
+        return loss_val, d_pos, d_neg
+
+    best_val_metric = None
+    train_losses: list[float] = []
+    val_losses: list[float] = []
+    train_pos_dists: list[float] = []
+    train_neg_dists: list[float] = []
+    val_pos_dists: list[float] = []
+    val_neg_dists: list[float] = []
+
+    for epoch in range(num_epochs):
+        model.train()
+        running_loss = 0.0
+        running_pos = 0.0
+        running_neg = 0.0
+        train_batches = 0
+
+        for anchor, positive, negative, _ in train_loader:
+            anchor, positive, negative = anchor.to(device), positive.to(device), negative.to(device)
+            optimiser.zero_grad()
+            loss, d_pos, d_neg = _compute_triplet_step(anchor, positive, negative)
+            loss.backward()
+            optimiser.step()
+            running_loss += loss.item()
+            running_pos += d_pos
+            running_neg += d_neg
+            train_batches += 1
+
+        epoch_train_loss = running_loss / train_batches if train_batches > 0 else 0.0
+        epoch_train_pos = running_pos / train_batches if train_batches > 0 else 0.0
+        epoch_train_neg = running_neg / train_batches if train_batches > 0 else 0.0
+
+        train_losses.append(epoch_train_loss)
+        train_pos_dists.append(epoch_train_pos)
+        train_neg_dists.append(epoch_train_neg)
+
+        # Validation
+        model.eval()
+        val_running_loss = 0.0
+        val_running_pos = 0.0
+        val_running_neg = 0.0
+        val_batches = 0
+        with torch.no_grad():
+            for anchor, positive, negative, _ in val_loader:
+                anchor, positive, negative = anchor.to(device), positive.to(device), negative.to(device)
+                loss, d_pos, d_neg = _compute_triplet_step(anchor, positive, negative)
+                val_running_loss += loss.item()
+                val_running_pos += d_pos
+                val_running_neg += d_neg
+                val_batches += 1
+
+        epoch_val_loss = val_running_loss / val_batches if val_batches > 0 else 0.0
+        epoch_val_pos = val_running_pos / val_batches if val_batches > 0 else 0.0
+        epoch_val_neg = val_running_neg / val_batches if val_batches > 0 else 0.0
+
+        val_losses.append(epoch_val_loss)
+        val_pos_dists.append(epoch_val_pos)
+        val_neg_dists.append(epoch_val_neg)
+
+        if val_target == "loss":
+            val_target_value = epoch_val_loss
+        elif val_target == "pos_dist":
+            val_target_value = epoch_val_pos
+        elif val_target == "neg_dist":
+            # Higher is better for negative distances
+            val_target_value = epoch_val_neg
+        else:
+            raise ValueError(f"Unknown val_target: {val_target}")
+
+        if checkpointer is not None:
+            checkpointer.step(val_target_value,
+                              model,
+                              optimiser,
+                              scheduler,
+                              epoch,
+                              extra={
+                                  'train_loss_history': train_losses.copy(),
+                                  'val_loss_history': val_losses.copy(),
+                                  'train_pos_dists': train_pos_dists.copy(),
+                                  'train_neg_dists': train_neg_dists.copy(),
+                                  'val_pos_dists': val_pos_dists.copy(),
+                                  'val_neg_dists': val_neg_dists.copy(),
+                              })
+
+        if scheduler is not None:
+            scheduler.step()
+
+        if trial is not None:
+            trial.report(val_target_value, step=epoch)
+            if trial.should_prune():
+                raise optuna.TrialPruned()
+
+        if early_stopper is not None and early_stopper.step(val_target_value):
+            break
+
+        if best_val_metric is None:
+            best_val_metric = val_target_value
+        else:
+            if val_target in ("loss", "pos_dist"):
+                best_val_metric = min(best_val_metric, val_target_value)
+            elif val_target == "neg_dist":
+                best_val_metric = max(best_val_metric, val_target_value)
+
+    return {
+        'best_val_metric': early_stopper.best if early_stopper is not None else best_val_metric,
+        'best_checkpoint_path': checkpointer.best_path if checkpointer is not None else None,
+        'train_losses': train_losses,
+        'val_losses': val_losses,
+        'train_pos_dists': train_pos_dists,
+        'train_neg_dists': train_neg_dists,
+        'val_pos_dists': val_pos_dists,
+        'val_neg_dists': val_neg_dists
     }
 
 @dataclass

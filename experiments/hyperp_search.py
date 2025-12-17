@@ -6,10 +6,10 @@ import os
 from typing import Optional
 
 import data.data_handler as data_handler
-from train.training import train_one_run, evaluate_imbalanced_multiclass
+from train.training import train_one_run, evaluate_imbalanced_multiclass, latent_space_model_trainer
 from model.models import FCModel
 from train.optimisers import build_optimiser, build_scheduler
-from train.losses import build_loss
+from train.losses import build_loss, TripletLoss
 from train.callbacks import EarlyStopper, ModelCheckpointer
 from pathlib import Path
 import shutil
@@ -516,3 +516,225 @@ class OptunaExperiment():
         best_trial = retries_study.trials[stability_run_number]
 
         return dest_model_path, best_trial
+
+
+class TripletOptunaExperiment:
+    """
+    Optuna experiment tailored for triplet/latent-space training using
+    latent_space_model_trainer.
+    """
+
+    def __init__(self, run_config: dict):
+        self.seed = run_config.get("seed", 42)
+        self.run_config = run_config
+        self.Xtr, self.ytr, self.Xval, self.yval = self.load_data(run_config)
+
+        self.ROOT_DIR = Path(__file__).parent.parent
+        self.CHECKPOINT_DIR = self.ROOT_DIR / "checkpoints"
+        self.CHECKPOINT_DIR.mkdir(exist_ok=True)
+
+    def set_seed(self):
+        random.seed(self.seed)
+        np.random.seed(self.seed)
+        torch.manual_seed(self.seed)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(self.seed)
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+        torch.use_deterministic_algorithms(True)
+
+    def load_data(self, run_config: dict):
+        return data_handler.load_train_dataset(name=run_config["dataset_name"],
+                                               val_size=run_config.get("val_size", 0.2))
+
+    def sample_hidden_sizes(self, trial: optuna.Trial) -> list[int]:
+        num_layers = trial.suggest_int("num_layers", 1, 4)
+        hidden_sizes = []
+        for i in range(num_layers):
+            layer_size = trial.suggest_categorical(f"layer_{i+1}_size", [32, 64, 128, 256, 512])
+            hidden_sizes.append(layer_size)
+        return hidden_sizes
+
+    def compute_knn_accuracy(self,
+                             model: torch.nn.Module,
+                             data_loader: torch.utils.data.DataLoader,
+                             device: str,
+                             k: int = 5) -> float:
+        """
+        Compute leave-one-out k-NN accuracy on embeddings produced by `model`.
+        Assumes model(x) returns embeddings directly.
+        """
+        model.eval()
+        embeds: list[torch.Tensor] = []
+        labels: list[torch.Tensor] = []
+        with torch.no_grad():
+            for batch_x, batch_y in data_loader:
+                batch_x = batch_x.to(device)
+                emb = model(batch_x)
+                if isinstance(emb, (tuple, list)):
+                    emb = emb[0]
+                embeds.append(emb.cpu())
+                labels.append(batch_y)
+        emb_mat = torch.cat(embeds)
+        lbl_vec = torch.cat(labels)
+        # Pairwise distances (leave-one-out)
+        dists = torch.cdist(emb_mat, emb_mat)
+        knn_idx = torch.topk(dists, k + 1, largest=False).indices[:, 1:]
+        neigh_labels = lbl_vec[knn_idx]
+        preds, _ = torch.mode(neigh_labels, dim=1)
+        acc = (preds == lbl_vec).float().mean().item()
+        return acc
+
+    def objective(self, trial: optuna.Trial) -> float:
+        hyperparams = {
+            "batch_size": trial.suggest_categorical("batch_size", [200]),
+            "lr": trial.suggest_float("lr", 5e-6, 1e-2, log=True),
+            "optimiser": trial.suggest_categorical("optimiser", ["adamw"]),
+            "weight_decay": trial.suggest_float("weight_decay", 1e-8, 1e-3, log=True),
+            "hidden_sizes": self.sample_hidden_sizes(trial),
+            "dropout": trial.suggest_float("dropout", 0.0, 0.3),
+            "scheduler": trial.suggest_categorical("scheduler", ["none"]),
+            "lr_scheduler": None,  # populated below for build_scheduler compatibility
+            "triplet_alpha": trial.suggest_float("triplet_alpha", 0.1, 15, log=False),
+            "loss": trial.suggest_categorical("loss", ["bounded_triplet"]),
+            "latent_radius": 10.0,
+            "latent_penalty_weight": trial.suggest_float("latent_penalty_weight", 0.1, 2, log=True),
+            "latent_l2_normalize": trial.suggest_categorical("latent_l2_normalize", [False]),
+            "embedding_dim": trial.suggest_categorical("embedding_dim", [2]),
+            "classes_per_batch": trial.suggest_categorical("classes_per_batch", [10]),
+            "max_epochs": self.run_config.get("max_epochs", 30),
+            "patience": self.run_config.get("patience", 10),
+        }
+
+        # ensure reproducibility
+        self.set_seed()
+
+        tr_loader = data_handler.build_triplet_loader((self.Xtr, self.ytr),
+                                                      batch_size=hyperparams["batch_size"],
+                                                      classes_per_batch=hyperparams["classes_per_batch"],
+                                                      seed=self.seed)
+        val_loader = data_handler.build_triplet_loader((self.Xval, self.yval),
+                                                       batch_size=hyperparams["batch_size"],
+                                                       classes_per_batch=hyperparams["classes_per_batch"],
+                                                       seed=self.seed + 1)
+
+        model = FCModel(hidden_sizes=hyperparams["hidden_sizes"],
+                        input_size=self.run_config.get("input_size", [28, 28, 1]),
+                        output_size=hyperparams["embedding_dim"],
+                        dropout=hyperparams["dropout"])
+
+        optimiser = build_optimiser(model, hyperparams)
+        if hyperparams["scheduler"] == "none":
+            scheduler = None
+        else:
+            hyperparams["lr_scheduler"] = hyperparams["scheduler"]
+            scheduler = build_scheduler(optimiser, hyperparams)
+        criterion = build_loss(hyperparams)
+
+        current_run_config = self.run_config.copy()
+        current_run_config["seed"] = self.seed
+        current_run_config["max_epochs"] = hyperparams["max_epochs"]
+
+        early_stopper = EarlyStopper(mode="min",
+                                     patience=hyperparams["patience"],
+                                     min_delta=0.0)
+
+        dirpath = self.CHECKPOINT_DIR / self.run_config["experiment_name"]
+        dirpath.mkdir(parents=True, exist_ok=True)
+        filename = f"best_triplet_run_{trial.number}.pt"
+        checkpointer = ModelCheckpointer(dirpath=dirpath,
+                                         filename=filename,
+                                         mode="min",
+                                         hyperparameters=hyperparams,
+                                         run_config=current_run_config)
+
+        results = latent_space_model_trainer(model=model,
+                                             train_loader=tr_loader,
+                                             val_loader=val_loader,
+                                             optimiser=optimiser,
+                                             scheduler=scheduler,
+                                             criterion=criterion,
+                                             device=self.run_config.get("device", "cpu"),
+                                             run_config=current_run_config,
+                                             early_stopper=early_stopper,
+                                             checkpointer=checkpointer,
+                                             val_target="loss",
+                                             trial=trial)
+
+        # Evaluate k-NN accuracy on the best checkpoint (early-stopped) if available.
+        best_ckpt_path = results.get("best_checkpoint_path")
+        if best_ckpt_path is not None and Path(best_ckpt_path).exists():
+            eval_model = FCModel(hidden_sizes=hyperparams["hidden_sizes"],
+                                 input_size=self.run_config.get("input_size", [28, 28, 1]),
+                                 output_size=hyperparams["embedding_dim"],
+                                 dropout=hyperparams["dropout"])
+            checkpoint = torch.load(best_ckpt_path, map_location=self.run_config.get("device", "cpu"), weights_only=False)
+            eval_model.load_state_dict(checkpoint["model_state_dict"])
+        else:
+            eval_model = model
+        eval_model.to(self.run_config.get("device", "cpu"))
+
+        # Evaluate k-NN accuracy on validation set embeddings
+        eval_loader = data_handler.build_loaders((self.Xval, self.yval),
+                                                 batch_size=hyperparams["batch_size"],
+                                                 shuffle=False,
+                                                 seed=self.seed)
+        knn_acc = self.compute_knn_accuracy(eval_model,
+                                            eval_loader,
+                                            device=self.run_config.get("device", "cpu"),
+                                            k=10)
+
+        # Report to Optuna
+        trial.report(knn_acc, step=hyperparams["max_epochs"])
+        return knn_acc
+
+    def run(self, n_trials: int, n_jobs: int = 1, storage_url: Optional[str] = None, use_journal: bool = True, use_tpe: bool = False):
+        """
+        Run the Optuna hyperparameter optimization for triplet training.
+        """
+        self.seed = self.run_config.get("seed", 42)
+
+        optuna_dir = (self.ROOT_DIR / "optuna").resolve()
+        optuna_dir.mkdir(parents=True, exist_ok=True)
+
+        if storage_url is None:
+            if use_journal:
+                journal_path = optuna_dir / "optuna_journal_triplet.log"
+                storage = optuna.storages.JournalStorage(
+                    optuna.storages.JournalFileStorage(str(journal_path))
+                )
+                print("Optuna journal:", journal_path)
+            else:
+                db_path = optuna_dir / "optuna_triplet.sqlite3"
+                storage = optuna.storages.RDBStorage(
+                    url=f"sqlite:///{db_path}",
+                    engine_kwargs={"connect_args": {"timeout": 60}},
+                )
+                print("Optuna DB:", db_path)
+        else:
+            storage = storage_url
+            print("Optuna storage URL:", storage_url)
+
+        print("CWD:", Path.cwd().resolve())
+        print("PID:", os.getpid())
+
+        sampler = optuna.samplers.TPESampler(seed=self.seed, n_startup_trials=int(n_trials*0.5)) if use_tpe else optuna.samplers.RandomSampler(seed=self.seed)
+
+        study = optuna.create_study(
+            direction="maximize",
+            study_name=self.run_config["experiment_name"],
+            sampler=sampler,
+            pruner=optuna.pruners.NopPruner(),
+            storage=storage,
+            load_if_exists=True,
+        )
+
+        study.optimize(self.objective, n_trials=n_trials, n_jobs=n_jobs)
+
+        trial = study.best_trial
+        print(f"Best trial: Trial {trial.number}")
+        print(f"Weights saved to: {self.CHECKPOINT_DIR / self.run_config['experiment_name'] / f'best_triplet_run_{trial.number}.pt'}")
+        print(f"  Value (kNN acc): {trial.value}")
+        print("  Params: ")
+        for key, value in trial.params.items():
+            print(f"    {key}: {value}")

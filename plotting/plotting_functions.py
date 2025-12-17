@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Sequence
 from pathlib import Path
+import math
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -14,6 +15,10 @@ from sklearn.metrics import roc_curve, auc
 from model.models import FCModel
 from train.training import EvalImbalanced
 
+"""
+Plotting functions for visualising the model evaluation results.
+These functions were all developed with significant assistance from GPT-5.1-Codex-Max.
+"""
 
 def _to_numpy(array: torch.Tensor | np.ndarray) -> np.ndarray:
     """
@@ -430,33 +435,75 @@ def plot_roc_curves(ax: Axes,
     return ax
 
 
-def _load_model_from_checkpoint(checkpoint_path: str | Path, model_class: type, device: str) -> torch.nn.Module:
+def plot_latent_space_2d(ax: Axes,
+                         model: torch.nn.Module,
+                         data_loader: torch.utils.data.DataLoader,
+                         device: str = "cpu",
+                         class_names: Sequence[str] | None = None,
+                         title: str | None = None,
+                         limit: float | None = 10.0) -> Axes:
     """
-    Reconstruct and load a model from a checkpoint. Currently supports FCModel.
+    Scatter plot of 2D embeddings produced by `model` on `data_loader`, coloured by class.
+
+    Args:
+        ax (Axes): Matplotlib axis to draw on.
+        model (torch.nn.Module): Model that returns a 2D embedding for a batch.
+        data_loader (DataLoader): Yields (images, labels).
+        device (str): Device for model/data.
+        class_names (Sequence[str] | None): Optional class labels; defaults to 0..N-1.
+        title (str | None): Title override.
+        limit (float | None): If set, axis limits are [-limit, limit] to reflect bounded latent space.
+
+    Returns:
+        Axes: The axis drawn on.
     """
-    checkpoint = torch.load(checkpoint_path, weights_only=False, map_location=device)
-    hyperparams = checkpoint.get("hyperparameters", {})
-    run_config = checkpoint.get("run_config", {})
-    if model_class == FCModel:
-        def construct_hidden_sizes(hparams: dict) -> list[int]:
-            hidden = []
-            num_hidden_layers = hparams.get('num_layers', 2)
-            for i in range(num_hidden_layers):
-                hidden.append(hparams.get(f'layer_{i+1}_size', 128))
-            return hidden
-        hidden_sizes = hyperparams.get("hidden_sizes") or construct_hidden_sizes(hyperparams)
-        model = model_class(
-            hidden_sizes=hidden_sizes,
-            input_size=run_config.get('input_size', [28, 28, 1]),
-            output_size=run_config.get('num_classes', 10),
-            dropout=hyperparams.get('dropout', 0.0),
-        )
-    else:
-        raise NotImplementedError("Model class not supported in _load_model_from_checkpoint.")
-    model.load_state_dict(checkpoint["model_state_dict"])
-    model.to(device)
     model.eval()
-    return model
+    model.to(device)
+    all_embeds = []
+    all_labels = []
+
+    with torch.no_grad():
+        for batch_x, batch_y in data_loader:
+            batch_x = batch_x.to(device)
+            emb = model(batch_x)
+            if isinstance(emb, (tuple, list)):
+                emb = emb[0]
+            all_embeds.append(emb.detach().cpu())
+            all_labels.append(batch_y)
+
+    embeds = torch.cat(all_embeds)
+    labels = torch.cat(all_labels).numpy()
+
+    print(embeds)
+
+    if embeds.shape[1] != 2:
+        raise ValueError(f"Expected 2D embeddings, got shape {embeds.shape}")
+
+    embeds_np = embeds.numpy()
+    classes = np.unique(labels)
+    names = list(class_names) if class_names is not None else [str(c) for c in classes]
+    if len(names) != len(classes):
+        raise ValueError("Length of class_names must match number of classes in labels.")
+
+    cmap = plt.cm.get_cmap("tab10", len(classes))
+    for idx, cls in enumerate(classes):
+        mask = labels == cls
+        ax.scatter(embeds_np[mask, 0],
+                   embeds_np[mask, 1],
+                   s=12,
+                   alpha=0.7,
+                   color=cmap(idx),
+                   label=names[idx])
+
+    ax.set_xlabel("z₁")
+    ax.set_ylabel("z₂")
+    ax.set_title(title if title is not None else "Latent space (2D)", pad=12, weight="bold")
+    if limit is not None:
+        ax.set_xlim(-limit, limit)
+        ax.set_ylim(-limit, limit)
+    ax.grid(True, linestyle="--", linewidth=0.6, alpha=0.6)
+    ax.legend(frameon=False, loc="best", ncol=2)
+    return ax
 
 
 def _prepare_image_for_display(image: np.ndarray) -> tuple[np.ndarray, str | None]:
@@ -488,7 +535,8 @@ def plot_misclassified_examples(model_checkpoint: str | Path,
                                 device: str = "cpu",
                                 class_names: Sequence[str] | None = None,
                                 max_examples_per_class: int = 10,
-                                figsize: tuple[float, float] | None = None) -> plt.Figure:
+                                figsize: tuple[float, float] | None = None,
+                                title: str | None = None) -> plt.Figure:
     """
     Plot up to `max_examples_per_class` misclassified examples per true label.
 
@@ -504,7 +552,10 @@ def plot_misclassified_examples(model_checkpoint: str | Path,
     Returns:
         matplotlib.figure.Figure: The created figure.
     """
-    model = _load_model_from_checkpoint(model_checkpoint, model_class, device)
+    if model_class == FCModel:
+        model = FCModel.load_from_checkpoint(model_checkpoint, device=device)
+    else:
+        raise NotImplementedError("Only FCModel is supported for checkpoint loading.")
     num_classes = next(iter(data_loader))[1].max().item() + 1  # rough estimate
     labels = list(class_names) if class_names is not None else [str(i) for i in range(num_classes)]
     if len(labels) < num_classes:
@@ -555,5 +606,131 @@ def plot_misclassified_examples(model_checkpoint: str | Path,
         row_axes[0].set_ylabel(f"True {labels[row_idx]}", fontsize=9)
 
     fig.tight_layout(rect=[0, 0, 1, 0.85])
-    fig.suptitle("Misclassified examples (per true label)", y=0.88, weight="bold")
+    fig.suptitle(title if title is not None else "Misclassified examples (per true label)", y=0.88, weight="bold")
+    return fig
+
+
+def plot_mean_attributions_per_class(mean_attributions: dict[int, np.ndarray],
+                                     class_names: Sequence[str] | None = None,
+                                     cmap: str = "magma",
+                                     ncols: int = 5,
+                                     figsize: tuple[float, float] | None = None,
+                                     title: str | None = None,
+                                     abs_values: bool = True,
+                                     ax: plt.Axes | np.ndarray | None = None,
+                                     show_class_labels: bool = True) -> plt.Figure:
+    """
+    Visualize mean attribution maps per class on a grid.
+
+    Args:
+        mean_attributions (dict[int, np.ndarray]): Mapping from class index to mean attribution array.
+        class_names (Sequence[str] | None): Optional class labels; defaults to indices.
+        cmap (str): Colormap to use.
+        ncols (int): Number of columns in the grid.
+        figsize (tuple[float, float] | None): Optional figure size override.
+        title (str | None): Optional figure title.
+        abs_values (bool): If True, display absolute attributions.
+        ax (plt.Axes | np.ndarray | None): If provided, render into this axis. If an array of axes
+            matching the grid shape is provided, each class is drawn on its own axis with titles.
+            If a single axis is provided, a montage is drawn inside it.
+        show_class_labels (bool): If True, overlay class labels on tiles (montage mode) or titles (grid mode).
+        ax (plt.Axes | None): Optional axis to plot on; if provided, a montage is drawn on this axis.
+
+    Returns:
+        matplotlib.figure.Figure: The created figure.
+    """
+    if not mean_attributions:
+        raise ValueError("mean_attributions cannot be empty.")
+
+    class_ids = sorted(mean_attributions.keys())
+    label_map = {cls: (class_names[cls] if class_names is not None and cls < len(class_names) else str(cls))
+                 for cls in class_ids}
+
+    n_items = len(class_ids)
+    nrows = math.ceil(n_items / ncols)
+    if isinstance(ax, np.ndarray):
+        axes = np.atleast_2d(ax)
+        if axes.shape != (nrows, ncols):
+            raise ValueError("Provided axes array must match the grid shape implied by ncols and number of classes.")
+        fig = axes.ravel()[0].figure
+        external_grid = True
+        montage_axis: plt.Axes | None = None
+    elif ax is not None:
+        fig = ax.figure
+        axes = None
+        external_grid = False
+        montage_axis = ax
+    else:
+        fig_w = 2.5 * ncols
+        fig_h = 2.5 * nrows
+        fig, axes = plt.subplots(nrows, ncols, figsize=figsize or (fig_w, fig_h))
+        axes = np.atleast_2d(axes).reshape(nrows, ncols)
+        external_grid = False
+        montage_axis = None
+
+    # Compute global scale for consistent coloring.
+    processed = {}
+    for cls in class_ids:
+        arr = np.asarray(mean_attributions[cls])
+        processed[cls] = np.abs(arr) if abs_values else arr
+    vmax = max(np.max(v) for v in processed.values())
+    vmin = 0.0 if abs_values else min(np.min(v) for v in processed.values())
+
+    if montage_axis is not None:
+        # Build a montage and plot on the single provided axis.
+        # Assume all attribution maps have the same spatial shape.
+        sample_map = next(iter(processed.values()))
+        h, w = sample_map.shape
+        grid = np.full((nrows * h, ncols * w), vmin if not abs_values else 0.0)
+        for idx, cls in enumerate(class_ids):
+            r = idx // ncols
+            c = idx % ncols
+            grid[r * h:(r + 1) * h, c * w:(c + 1) * w] = processed[cls]
+        img = ax.imshow(grid, cmap=cmap, vmin=vmin, vmax=vmax, interpolation="nearest")
+        ax.set_xticks([])
+        ax.set_yticks([])
+        if title is not None:
+            ax.set_title(title, fontsize=11, weight="bold")
+        if show_class_labels:
+            for idx, cls in enumerate(class_ids):
+                r = idx // ncols
+                c = idx % ncols
+                ax.text(
+                    (c + 0.5) * w,
+                    (r + 0.1) * h,
+                    f"Class {label_map[cls]}",
+                    ha="center",
+                    va="center",
+                    fontsize=8,
+                    color="black",
+                    bbox=dict(facecolor="white", alpha=0.7, edgecolor="none")
+                )
+        fig.colorbar(img, ax=montage_axis, fraction=0.046, pad=0.04, label="Attribution" + (" (abs)" if abs_values else ""))
+    else:
+        mappable = None
+        for idx, cls in enumerate(class_ids):
+            r = idx // ncols
+            c = idx % ncols
+            ax_cell = axes[r, c]
+            img = ax_cell.imshow(processed[cls], cmap=cmap, vmin=vmin, vmax=vmax, interpolation="nearest")
+            mappable = img
+            if show_class_labels:
+                ax_cell.set_title(f"Class {label_map[cls]}", fontsize=10)
+            ax_cell.set_xticks([])
+            ax_cell.set_yticks([])
+
+        # Hide unused axes.
+        for idx in range(n_items, nrows * ncols):
+            r = idx // ncols
+            c = idx % ncols
+            axes[r, c].axis("off")
+
+        fig.tight_layout(rect=[0, 0, 0.9, 0.9])
+        if title is not None and not external_grid:
+            fig.suptitle(title, y=0.98, weight="bold")
+
+        if mappable is not None:
+            cbar = fig.colorbar(mappable, ax=axes, fraction=0.02, pad=0.01)
+            cbar.set_label("Attribution" + (" (abs)" if abs_values else ""))
+
     return fig

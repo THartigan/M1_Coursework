@@ -1,6 +1,6 @@
 import torch
 from torch import Tensor
-from torch.nn.functional import pairwise_distance
+from torch.nn.functional import pairwise_distance, softplus
 
 class TripletLoss(torch.nn.Module):
     """
@@ -20,10 +20,40 @@ class TripletLoss(torch.nn.Module):
 
     def forward(self, input: Tensor, target_p: Tensor, target_n: Tensor) -> Tensor:
         """Runs the forward pass."""
-        distance_positive = pairwise_distance(input, target_p, p=1, eps=0.0)
-        distance_negative = pairwise_distance(input, target_n, p=1, eps=0.0)
+        distance_positive = pairwise_distance(input, target_p, p=2, eps=1e-6)
+        distance_negative = pairwise_distance(input, target_n, p=2, eps=1e-6)
         losses = torch.relu(distance_positive - distance_negative + self.alpha)
         return losses.mean()
+
+
+class BoundedTripletLoss(torch.nn.Module):
+    """
+    Triplet loss with a soft margin penalty to keep embeddings within a radius.
+    Penalises norms exceeding `radius` with a softplus to avoid hard clipping.
+    """
+    def __init__(self, alpha: float = 1.0, radius: float = 10.0, penalty_weight: float = 1.0,
+                 l2_normalize: bool = False):
+        super().__init__()
+        self.alpha = alpha
+        self.radius = radius
+        self.penalty_weight = penalty_weight
+        self.l2_normalize = l2_normalize
+
+    def forward(self, anchor: Tensor, positive: Tensor, negative: Tensor) -> Tensor:
+        if self.l2_normalize:
+            anchor = torch.nn.functional.normalize(anchor, p=2, dim=1)
+            positive = torch.nn.functional.normalize(positive, p=2, dim=1)
+            negative = torch.nn.functional.normalize(negative, p=2, dim=1)
+
+        d_pos = pairwise_distance(anchor, positive, p=2, eps=1e-6)
+        d_neg = pairwise_distance(anchor, negative, p=2, eps=1e-6)
+        triplet_term = torch.relu(d_pos - d_neg + self.alpha).mean()
+
+        # soft margin penalty when norm exceeds radius
+        norms = torch.linalg.norm(torch.stack([anchor, positive, negative], dim=0), dim=2)
+        penalty = softplus(norms - self.radius).mean()
+
+        return triplet_term + self.penalty_weight * penalty
 
 def build_loss(h: dict):
     """
@@ -54,6 +84,15 @@ def build_loss(h: dict):
     elif loss_name == 'triplet':
         alpha = h.get('triplet_alpha', 1.0)
         loss_fn = TripletLoss(alpha=alpha)
+    elif loss_name == 'bounded_triplet':
+        alpha = h.get('triplet_alpha', 1.0)
+        radius = h.get('latent_radius', 10.0)
+        penalty_weight = h.get('latent_penalty_weight', 1.0)
+        l2_normalize = h.get('latent_l2_normalize', False)
+        loss_fn = BoundedTripletLoss(alpha=alpha,
+                                     radius=radius,
+                                     penalty_weight=penalty_weight,
+                                     l2_normalize=l2_normalize)
     else:
         raise ValueError(f"Unknown loss function name: {loss_name}")
 

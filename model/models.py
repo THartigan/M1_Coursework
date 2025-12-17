@@ -62,10 +62,17 @@ class FCModel(nn.Module):
             return hidden
 
         hidden_sizes = hyperparams.get("hidden_sizes") or construct_hidden_sizes(hyperparams)
+        # For triplet/embedding models, the output dimension may be `embedding_dim`
+        # instead of classification `num_classes`.
+        if "embedding_dim" in hyperparams and hyperparams.get("loss") in ("triplet", "bounded_triplet"):
+            output_size = hyperparams.get("embedding_dim", 10)
+        else:
+            output_size = run_config.get('num_classes', 10)
+
         model = cls(
             hidden_sizes=hidden_sizes,
             input_size=run_config.get('input_size', [28, 28, 1]),
-            output_size=run_config.get('num_classes', 10),
+            output_size=output_size,
             dropout=hyperparams.get('dropout', 0.0),
         )
         model.load_state_dict(checkpoint["model_state_dict"])
