@@ -474,7 +474,7 @@ def plot_latent_space_2d(ax: Axes,
     embeds = torch.cat(all_embeds)
     labels = torch.cat(all_labels).numpy()
 
-    print(embeds)
+    print(f"Embedding extreme values: min={embeds.min().item():.4f}, max={embeds.max().item():.4f}")
 
     if embeds.shape[1] != 2:
         raise ValueError(f"Expected 2D embeddings, got shape {embeds.shape}")
@@ -504,6 +504,77 @@ def plot_latent_space_2d(ax: Axes,
     ax.grid(True, linestyle="--", linewidth=0.6, alpha=0.6)
     ax.legend(frameon=False, loc="best", ncol=2)
     return ax
+
+
+def plot_triplet_training_curves(ax_loss: Axes,
+                                 ax_dist: Axes,
+                                 checkpoint_path: str | Path,
+                                 title_loss: str | None = None,
+                                 title_dist: str | None = None,
+                                 show_best_epoch: bool = True) -> tuple[Axes, Axes]:
+    """
+    Plot training/validation loss and mean positive/negative distances from a triplet run.
+
+    Args:
+        ax_loss (Axes): Axis for loss curves.
+        ax_dist (Axes): Axis for distance curves.
+        checkpoint_path (str | Path): Path to the saved model checkpoint containing histories in `extra`.
+        title_loss (str | None): Optional loss plot title.
+        title_dist (str | None): Optional distance plot title.
+
+    Returns:
+        (Axes, Axes): The two axes populated.
+    """
+    checkpoint = torch.load(checkpoint_path, weights_only=False)
+    extra = checkpoint.get("extra", {}) or {}
+
+    train_losses = extra.get("train_loss_history")
+    val_losses = extra.get("val_loss_history")
+    train_pos = extra.get("train_pos_dists")
+    train_neg = extra.get("train_neg_dists")
+    val_pos = extra.get("val_pos_dists")
+    val_neg = extra.get("val_neg_dists")
+    best_epoch = None
+    if show_best_epoch:
+        if "epoch" in checkpoint:
+            best_epoch = checkpoint.get("epoch", None)
+            if best_epoch is not None:
+                best_epoch += 1  # stored as zero-based
+        elif "best_epoch" in extra:
+            best_epoch = extra.get("best_epoch")
+
+    if any(x is None for x in (train_losses, val_losses, train_pos, train_neg, val_pos, val_neg)):
+        raise ValueError("Checkpoint extra must contain loss and distance histories for plotting.")
+
+    # Loss curves
+    epochs_loss = np.arange(1, len(train_losses) + 1)
+    ax_loss.plot(epochs_loss, train_losses, label="Train loss", color="#4878d0", linewidth=2)
+    ax_loss.plot(epochs_loss, val_losses, label="Val loss", color="#d65f5f", linewidth=2)
+    ax_loss.set_xlabel("Epoch")
+    ax_loss.set_ylabel("Loss")
+    ax_loss.set_title(title_loss if title_loss is not None else "Triplet loss", pad=10, weight="bold")
+    ax_loss.grid(True, linestyle="--", linewidth=0.6, alpha=0.6)
+    if show_best_epoch and best_epoch is not None:
+        ax_loss.axvline(best_epoch, color="#6acc64", linestyle="--", linewidth=1.5, label=f"Best epoch ({best_epoch})")
+    ax_loss.legend(frameon=False)
+    ax_loss.xaxis.set_major_locator(MaxNLocator(integer=True))
+
+    # Distance curves
+    epochs_dist = np.arange(1, len(train_pos) + 1)
+    ax_dist.plot(epochs_dist, train_pos, label="Train d_pos", color="#6acc64", linewidth=2)
+    ax_dist.plot(epochs_dist, train_neg, label="Train d_neg", color="#ee854a", linewidth=2)
+    ax_dist.plot(epochs_dist, val_pos, label="Val d_pos", color="#1f9e89", linewidth=2, linestyle="-.")
+    ax_dist.plot(epochs_dist, val_neg, label="Val d_neg", color="#8c2d04", linewidth=2, linestyle="-.")
+    ax_dist.set_xlabel("Epoch")
+    ax_dist.set_ylabel("Distance")
+    ax_dist.set_title(title_dist if title_dist is not None else "Mean pairwise distances", pad=10, weight="bold")
+    ax_dist.grid(True, linestyle="--", linewidth=0.6, alpha=0.6)
+    if show_best_epoch and best_epoch is not None:
+        ax_dist.axvline(best_epoch, color="#6acc64", linestyle="--", linewidth=1.5, label=f"Best epoch ({best_epoch})")
+    ax_dist.legend(frameon=False)
+    ax_dist.xaxis.set_major_locator(MaxNLocator(integer=True))
+
+    return ax_loss, ax_dist
 
 
 def _prepare_image_for_display(image: np.ndarray) -> tuple[np.ndarray, str | None]:

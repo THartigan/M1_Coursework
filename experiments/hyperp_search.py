@@ -517,6 +517,14 @@ class OptunaExperiment():
 
         return dest_model_path, best_trial
 
+    def already_ran(self) -> bool:
+        """
+        Check if the checkpoints for this experiment already exist.
+        Returns:
+            bool: True if checkpoints exist, False otherwise.
+        """
+        dirpath = self.CHECKPOINT_DIR / self.run_config["experiment_name"]
+        return dirpath.exists() and any(dirpath.iterdir())
 
 class TripletOptunaExperiment:
     """
@@ -524,7 +532,7 @@ class TripletOptunaExperiment:
     latent_space_model_trainer.
     """
 
-    def __init__(self, run_config: dict):
+    def __init__(self, run_config: dict, hyperparams: Optional[dict] = None):
         self.seed = run_config.get("seed", 42)
         self.run_config = run_config
         self.Xtr, self.ytr, self.Xval, self.yval = self.load_data(run_config)
@@ -532,6 +540,7 @@ class TripletOptunaExperiment:
         self.ROOT_DIR = Path(__file__).parent.parent
         self.CHECKPOINT_DIR = self.ROOT_DIR / "checkpoints"
         self.CHECKPOINT_DIR.mkdir(exist_ok=True)
+        self.hyperparams_to_use = hyperparams
 
     def set_seed(self):
         random.seed(self.seed)
@@ -586,25 +595,37 @@ class TripletOptunaExperiment:
         return acc
 
     def objective(self, trial: optuna.Trial) -> float:
-        hyperparams = {
-            "batch_size": trial.suggest_categorical("batch_size", [200]),
-            "lr": trial.suggest_float("lr", 5e-6, 1e-2, log=True),
-            "optimiser": trial.suggest_categorical("optimiser", ["adamw"]),
-            "weight_decay": trial.suggest_float("weight_decay", 1e-8, 1e-3, log=True),
-            "hidden_sizes": self.sample_hidden_sizes(trial),
-            "dropout": trial.suggest_float("dropout", 0.0, 0.3),
-            "scheduler": trial.suggest_categorical("scheduler", ["none"]),
-            "lr_scheduler": None,  # populated below for build_scheduler compatibility
-            "triplet_alpha": trial.suggest_float("triplet_alpha", 0.1, 15, log=False),
-            "loss": trial.suggest_categorical("loss", ["bounded_triplet"]),
-            "latent_radius": 10.0,
-            "latent_penalty_weight": trial.suggest_float("latent_penalty_weight", 0.1, 2, log=True),
-            "latent_l2_normalize": trial.suggest_categorical("latent_l2_normalize", [False]),
-            "embedding_dim": trial.suggest_categorical("embedding_dim", [2]),
-            "classes_per_batch": trial.suggest_categorical("classes_per_batch", [10]),
-            "max_epochs": self.run_config.get("max_epochs", 30),
-            "patience": self.run_config.get("patience", 10),
-        }
+        if self.hyperparams_to_use is not None:
+            hyperparams = self.hyperparams_to_use
+            # Reconstruct hidden_sizes list if needed
+            if "num_layers" in hyperparams:
+                hyperparams["hidden_sizes"] = []
+                for i in range(hyperparams["num_layers"]):
+                    layer_size = hyperparams[f"layer_{i+1}_size"]
+                    hyperparams["hidden_sizes"].append(layer_size)
+            # Set unsearched hyperparameters to default values
+            hyperparams["max_epochs"] = self.run_config.get("max_epochs", 30)
+            hyperparams["patience"] = self.run_config.get("patience", 10)
+        else:
+            hyperparams = {
+                "batch_size": trial.suggest_categorical("batch_size", [200]),
+                "lr": trial.suggest_float("lr", 5e-6, 1e-2, log=True),
+                "optimiser": trial.suggest_categorical("optimiser", ["adamw"]),
+                "weight_decay": trial.suggest_float("weight_decay", 1e-8, 1e-3, log=True),
+                "hidden_sizes": self.sample_hidden_sizes(trial),
+                "dropout": trial.suggest_float("dropout", 0.0, 0.3),
+                "scheduler": trial.suggest_categorical("scheduler", ["none"]),
+                "lr_scheduler": None,  # populated below for build_scheduler compatibility
+                "triplet_alpha": trial.suggest_float("triplet_alpha", 0.1, 15, log=False),
+                "loss": trial.suggest_categorical("loss", ["bounded_triplet"]),
+                "latent_radius": 10.0,
+                "latent_penalty_weight": trial.suggest_float("latent_penalty_weight", 0.1, 2, log=True),
+                "latent_l2_normalize": trial.suggest_categorical("latent_l2_normalize", [False]),
+                "embedding_dim": trial.suggest_categorical("embedding_dim", [2]),
+                "classes_per_batch": trial.suggest_categorical("classes_per_batch", [10]),
+                "max_epochs": self.run_config.get("max_epochs", 30),
+                "patience": self.run_config.get("patience", 10),
+            }
 
         # ensure reproducibility
         self.set_seed()
@@ -738,3 +759,10 @@ class TripletOptunaExperiment:
         print("  Params: ")
         for key, value in trial.params.items():
             print(f"    {key}: {value}")
+
+    def already_ran(self) -> bool:
+        """
+        Check if an experiment with this name has already been run and its checkpoints exist.
+        """
+        checkpoint_path = self.CHECKPOINT_DIR / self.run_config["experiment_name"] / f"best_triplet_run_{self.run_config.get('max_epochs', 'unknown')}.pt"
+        return checkpoint_path.exists()

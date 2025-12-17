@@ -48,6 +48,17 @@ def load_train_dataset(name: str = "local", val_size: float = 0.2) -> tuple[np.n
         Xtr, ytr, Xval, yval = produce_val_set(Xtr, ytr, val_size=val_size)
         return Xtr, ytr, Xval, yval
 
+    elif name == "synthetic_binary":
+        def construct_binary_synthetic_dataset(num_samples_per_class=100, random_seed=42):
+            np.random.seed(random_seed)
+            class_0 = np.random.normal(loc=0.0, scale=1.0, size=(num_samples_per_class, 2))
+            class_1 = np.random.normal(loc=5.0, scale=1.0, size=(num_samples_per_class, 2))
+            X = np.vstack((class_0, class_1))
+            y = np.array([0]*num_samples_per_class + [1]*num_samples_per_class)
+            return X, y
+        X, y = construct_binary_synthetic_dataset(num_samples_per_class=1000, random_seed=42)
+        Xtr, ytr, Xval, yval = produce_val_set(X, y, val_size=val_size)
+        return Xtr, ytr, Xval, yval
     else:
         raise ValueError(f"Unknown dataset name: {name}")
 

@@ -7,11 +7,11 @@ from experiments.hyperp_search import TripletOptunaExperiment
 
 # config for CIFAR10
 run_cfg = {
-    "dataset_name": "CIFAR10",      # or "local"
+    "dataset_name": "CIFAR10",
     "val_size": 0.2,
-    "input_size": [32, 32, 3],      # use [28,28,1] for your local handwritten data
+    "input_size": [32, 32, 3],
     "experiment_name": "triplet_bounded_search_12",
-    "device": "mps",               # or "cpu"/"mps"
+    "device": "mps",
     "max_epochs": 80,
     "patience": 5,
     "seed": 42,
@@ -22,9 +22,9 @@ exp = TripletOptunaExperiment(run_cfg)
 
 # run the search
 exp.run(
-    n_trials=400,      # adjust as needed
-    n_jobs=1,         # Optuna threads per process
-    use_tpe=True,     # TPE sampler (False for random)
-    use_journal=True, # file-based journal storage
-    storage_url=None  # keep None for local journal/sqlite
+    n_trials=400,
+    n_jobs=1,
+    use_tpe=True,
+    use_journal=True,
+    storage_url=None
 )

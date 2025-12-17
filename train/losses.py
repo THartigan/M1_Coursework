@@ -40,6 +40,17 @@ class BoundedTripletLoss(torch.nn.Module):
         self.l2_normalize = l2_normalize
 
     def forward(self, anchor: Tensor, positive: Tensor, negative: Tensor) -> Tensor:
+        """
+        Runs the forward pass.
+        Args:
+        -----
+            anchor (Tensor): Anchor embeddings.
+            positive (Tensor): Positive embeddings.
+            negative (Tensor): Negative embeddings.
+        Returns:
+        --------
+            loss (Tensor): Computed bounded triplet loss.
+        """
         if self.l2_normalize:
             anchor = torch.nn.functional.normalize(anchor, p=2, dim=1)
             positive = torch.nn.functional.normalize(positive, p=2, dim=1)
@@ -48,6 +59,9 @@ class BoundedTripletLoss(torch.nn.Module):
         d_pos = pairwise_distance(anchor, positive, p=2, eps=1e-6)
         d_neg = pairwise_distance(anchor, negative, p=2, eps=1e-6)
         triplet_term = torch.relu(d_pos - d_neg + self.alpha).mean()
+
+        if self.penalty_weight == 0.0:
+            return triplet_term
 
         # soft margin penalty when norm exceeds radius
         norms = torch.linalg.norm(torch.stack([anchor, positive, negative], dim=0), dim=2)

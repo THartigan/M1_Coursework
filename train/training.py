@@ -308,6 +308,20 @@ def latent_space_model_trainer(model: torch.nn.Module,
             elif val_target == "neg_dist":
                 best_val_metric = max(best_val_metric, val_target_value)
 
+    # Update checkpoint extra with full histories (aligns with train_one_run behaviour)
+    if checkpointer is not None and checkpointer.best_path is not None and checkpointer.best_path.exists():
+        checkpoint = torch.load(checkpointer.best_path, weights_only=False)
+        extra = checkpoint.get("extra", {}) or {}
+        extra["train_loss_history"] = train_losses
+        extra["val_loss_history"] = val_losses
+        extra["train_pos_dists"] = train_pos_dists
+        extra["train_neg_dists"] = train_neg_dists
+        extra["val_pos_dists"] = val_pos_dists
+        extra["val_neg_dists"] = val_neg_dists
+        checkpoint["extra"] = extra
+        checkpointer.best_extra = extra
+        torch.save(checkpoint, checkpointer.best_path)
+
     return {
         'best_val_metric': early_stopper.best if early_stopper is not None else best_val_metric,
         'best_checkpoint_path': checkpointer.best_path if checkpointer is not None else None,

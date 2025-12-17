@@ -1,0 +1,1 @@
+def display_sample_of_dset(Xtr: np.ndarray, ytr: np.ndarray)
