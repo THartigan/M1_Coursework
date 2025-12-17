@@ -56,7 +56,8 @@ def plot_dataset_distribution(ytr: np.ndarray, title:str , ax=None):
     ax.set_xticks(range(10))
     ax.set_xlabel('Digit')
     ax.set_ylabel('Count')
-    ax.set_title(title)
+    ax.set_title(title, pad=12, weight="bold")
+    ax.grid(True, linestyle="--", linewidth=0.6, alpha=0.6)
     return ax
 
 def display_metrics(results: EvalImbalanced, prefix: str = "", class_names=None, normalise: bool = False):
@@ -107,8 +108,9 @@ def display_training_comparison(initial_train_intermediates: dict[int, float],
     sns.lineplot(x=list(retrained_trial.intermediate_values.keys()), y=list(retrained_trial.intermediate_values.values()), label='Retrained Model', ax=ax, linestyle='--')
     ax.set_xlabel('Epoch')
     ax.set_ylabel('Validation F1 Macro')
-    ax.set_title('Training Progress Comparison')
-    ax.legend(loc='lower right')
+    ax.set_title('Training Progress Comparison', pad=12, weight="bold")
+    ax.grid(True, linestyle="--", linewidth=0.6, alpha=0.6)
+    ax.legend(loc='lower right', frameon=False)
     plt.show()
 
 def compare_triplet_vs_analytic_loss(test_loss_fn: torch.nn.Module, one_dimensional_loss: callable):
@@ -131,12 +133,14 @@ def compare_triplet_vs_analytic_loss(test_loss_fn: torch.nn.Module, one_dimensio
         analytical_loss = one_dimensional_loss(val, 1.0, 2.0, 0.4)
         analytical_evals.append(analytical_loss)
 
-    plt.plot(test_vals, loss_evals, label="BoundedTripletLoss")
-    plt.plot(test_vals, analytical_evals, label="Analytical Loss", linestyle='dashed')
-    plt.xlabel("Anchor Value")
-    plt.ylabel("Loss")
-    plt.title("Bounded Triplet Loss vs Anchor Value")
-    plt.legend()
+    fig, ax = plt.subplots(figsize=(6.4, 4.8))
+    ax.plot(test_vals, loss_evals, label="BoundedTripletLoss")
+    ax.plot(test_vals, analytical_evals, label="Analytical Loss", linestyle='dashed')
+    ax.set_xlabel("Anchor Value")
+    ax.set_ylabel("Loss")
+    ax.set_title("Bounded Triplet Loss vs Anchor Value", pad=12, weight="bold")
+    ax.grid(True, linestyle="--", linewidth=0.6, alpha=0.6)
+    ax.legend(frameon=False)
     plt.show()
 
 def plot_tsne_projection(X: np.ndarray,
