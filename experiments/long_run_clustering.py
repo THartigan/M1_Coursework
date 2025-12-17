@@ -22,7 +22,7 @@ exp = TripletOptunaExperiment(run_cfg)
 
 # run the search
 exp.run(
-    n_trials=400,
+    n_trials=250,
     n_jobs=1,
     use_tpe=True,
     use_journal=True,

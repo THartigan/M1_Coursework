@@ -132,6 +132,10 @@ metrics = evaluate_imbalanced_multiclass(model, test_loader, device="mps", num_c
 print(metrics)
 ```
 
+### Batch scripts
+- `python experiments/long_run.py`: runs the full Optuna sweep plus stability selection for the handwritten digit classifier (writes checkpoints under `checkpoints/fc-tpesearch-determ-001` and Optuna logs under `optuna/`).
+- `python experiments/long_run_clustering.py`: runs the bounded-triplet Optuna search for CIFAR-10 embeddings (checkpoints under `checkpoints/triplet_bounded_search_12`).
+
 ## Visualisation
 - Notebook-friendly helpers in `notebook_helpers.py` (`plot_tsne_projection`, dataset distribution, training comparisons).
 - Publication-ready plots in `plotting/plotting_functions.py` (confusion matrices, ROC, loss curves, latent-space scatter etc.).

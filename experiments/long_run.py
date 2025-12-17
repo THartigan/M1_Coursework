@@ -17,5 +17,5 @@ run_config = {
 }
 
 experiment1 = OptunaExperiment(run_config)
-# experiment1.run(n_trials=500, n_jobs=1, use_journal=True, use_tpe=True)
+experiment1.run(n_trials=500, n_jobs=1, use_journal=True, use_tpe=True)
 experiment1.determine_stable_best(num_to_test=10, num_repeats=10, use_journal=True)
