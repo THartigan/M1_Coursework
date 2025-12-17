@@ -423,78 +423,91 @@ class OptunaExperiment():
         start_seed = self.seed
         print(f"Starting stability tests from seed: {start_seed}")
 
-        j = 0
-        for load_trial in top_trials:
-            run_seed = start_seed
-            self.hyperparams_to_use = load_trial.params
-            trial_values = []
-            for i in range(num_repeats):
-                self.trial_name_suffix = f"stability_{load_trial.number}_{i+1}"
-
-                # Just evaluate models if they already exist
-                model_path = self.CHECKPOINT_DIR / self.run_config["experiment_name"] / self.dir_suffix / f"best_model_run_{j}_stability_{load_trial.number}_{i+1}.pt"
-                if model_path.exists():
-                    checkpoint = torch.load(model_path, weights_only=False)
-                    val_metrics = checkpoint['extra']['best_full_metrics']
-                    if self.run_config["val_target"] == "f1_macro":
-                        value = val_metrics.macro_f1
-                    elif self.run_config["val_target"] == "accuracy":
-                        value = val_metrics.accuracy
-                    elif self.run_config["val_target"] == "loss":
-                        value = val_metrics.loss
-                    elif self.run_config["val_target"] == "balanced_accuracy":
-                        value = val_metrics.balanced_accuracy
-                    else:
-                        raise ValueError(f"Unknown val_target: {self.run_config['val_target']}")
-                    trial_values.append(value)
-                else:
-                    # print(f"Model at: {model_path} does not exist, proceeding to run trial.")
-                    trial = retries_study.ask()
-                    self.seed = run_seed
-                    trial.set_user_attr("reproduced_from", load_trial.number)
-                    trial.set_user_attr("reproduce_seed", run_seed)
-
-                    try:
-                        self.seed = run_seed
-                        value = self.objective(trial)
-                    except optuna.TrialPruned:
-                        retries_study.tell(trial, state=optuna.trial.TrialState.PRUNED)
-                        continue
-                    retries_study.tell(trial, value)
-                    trial_values.append(value)
-
-                run_seed += 1
-                j += 1
-            stability_results[str(load_trial.number)] = trial_values
-
-        processed_results = {}
-
-        for trial_num, values in stability_results.items():
-            mean_val = np.mean(values)
-            std_val = np.std(values)
-            mean_std_error = std_val / np.sqrt(len(values))
-            error_on_std = np.std(values) / np.sqrt(2 * (len(values) - 1))
-            print(f"Trial {trial_num}: Mean Value = {mean_val:.4f} ± {mean_std_error:.4f}, Std Dev = {std_val:.4f} ± {error_on_std:.4f} over {len(values)} runs")
-            processed_trial_results = {
-                'mean': mean_val,
-                'std_dev': std_val,
-                'mean_std_error': mean_std_error,
-                'error_on_std': error_on_std,
-                'num_runs': len(values),
-                'judge_metric': mean_val - 1.96 * mean_std_error, # 95% CI lower bound
-            }
-            processed_results[str(trial_num)] = processed_trial_results
-
-        # store stability_results and processed_results as npz files
+        # Check to see if the results have already been generated
         stability_path = self.ROOT_DIR / "optuna" / f"{self.run_config['experiment_name']}_stability_results.npz"
         processed_path = self.ROOT_DIR / "optuna" / f"{self.run_config['experiment_name']}_processed_stability_results.npz"
-        if not stability_path.parent.exists():
-            stability_path.parent.mkdir(parents=True, exist_ok=True)
-        np.savez(stability_path, **stability_results)
-        np.savez(processed_path, **processed_results)
-        print(f"Saved raw stability results to: {stability_path}")
-        print(f"Saved processed results to: {processed_path}")
+        if stability_path.exists() and processed_path.exists():
+            print(f"Stability results already exist at: {stability_path} and {processed_path}, loading existing results.")
+            stability_results = np.load(stability_path, allow_pickle=True)
+            stability_results = {key: stability_results[key].tolist() for key in stability_results.files}
+            processed_results = np.load(processed_path, allow_pickle=True)
+            processed_results = {key: processed_results[key].item() for key in processed_results.files}
+        else:
+            print("No existing stability results found, proceeding with stability tests.")
+            j = 0
+            for load_trial in top_trials:
+                run_seed = start_seed
+                self.hyperparams_to_use = load_trial.params
+                trial_values = []
+                for i in range(num_repeats):
+                    self.trial_name_suffix = f"stability_{load_trial.number}_{i+1}"
 
+                    # Just evaluate models if they already exist
+                    model_path = self.CHECKPOINT_DIR / self.run_config["experiment_name"] / self.dir_suffix / f"best_model_run_{j}_stability_{load_trial.number}_{i+1}.pt"
+                    if model_path.exists():
+                        checkpoint = torch.load(model_path, weights_only=False)
+                        val_metrics = checkpoint['extra']['best_full_metrics']
+                        if self.run_config["val_target"] == "f1_macro":
+                            value = val_metrics.macro_f1
+                        elif self.run_config["val_target"] == "accuracy":
+                            value = val_metrics.accuracy
+                        elif self.run_config["val_target"] == "loss":
+                            value = val_metrics.loss
+                        elif self.run_config["val_target"] == "balanced_accuracy":
+                            value = val_metrics.balanced_accuracy
+                        else:
+                            raise ValueError(f"Unknown val_target: {self.run_config['val_target']}")
+                        trial_values.append(value)
+                    else:
+                        # print(f"Model at: {model_path} does not exist, proceeding to run trial.")
+                        trial = retries_study.ask()
+                        self.seed = run_seed
+                        trial.set_user_attr("reproduced_from", load_trial.number)
+                        trial.set_user_attr("reproduce_seed", run_seed)
+
+                        try:
+                            self.seed = run_seed
+                            value = self.objective(trial)
+                        except optuna.TrialPruned:
+                            retries_study.tell(trial, state=optuna.trial.TrialState.PRUNED)
+                            continue
+                        retries_study.tell(trial, value)
+                        trial_values.append(value)
+
+                    run_seed += 1
+                    j += 1
+                stability_results[str(load_trial.number)] = trial_values
+
+            processed_results = {}
+
+            for trial_num, values in stability_results.items():
+                mean_val = np.mean(values)
+                std_val = np.std(values)
+                mean_std_error = std_val / np.sqrt(len(values))
+                error_on_std = np.std(values) / np.sqrt(2 * (len(values) - 1))
+                print(f"Trial {trial_num}: Mean Value = {mean_val:.4f} ± {mean_std_error:.4f}, Std Dev = {std_val:.4f} ± {error_on_std:.4f} over {len(values)} runs")
+                processed_trial_results = {
+                    'mean': mean_val,
+                    'std_dev': std_val,
+                    'mean_std_error': mean_std_error,
+                    'error_on_std': error_on_std,
+                    'num_runs': len(values),
+                    'judge_metric': mean_val - 1.96 * mean_std_error, # 95% CI lower bound
+                }
+                processed_results[str(trial_num)] = processed_trial_results
+
+            # store stability_results and processed_results as npz files
+            stability_path = self.ROOT_DIR / "optuna" / f"{self.run_config['experiment_name']}_stability_results.npz"
+            processed_path = self.ROOT_DIR / "optuna" / f"{self.run_config['experiment_name']}_processed_stability_results.npz"
+            if not stability_path.parent.exists():
+                stability_path.parent.mkdir(parents=True, exist_ok=True)
+            np.savez(stability_path, **stability_results)
+            np.savez(processed_path, **processed_results)
+            print(f"Saved raw stability results to: {stability_path}")
+            print(f"Saved processed results to: {processed_path}")
+
+        print("A)")
+        print(processed_results)
         best_hyperp_set = max(processed_results.items(), key=lambda x: x[1]['judge_metric'])
         print(f"Most stable best hyperparameter set: {best_hyperp_set[0]} with Judge Metric = {best_hyperp_set[1]['judge_metric']:.4f}")
 
@@ -503,6 +516,7 @@ class OptunaExperiment():
         median_index = np.argsort(best_trial_values)[len(best_trial_values) // 2]
 
         stability_run_number = median_index + list(stability_results.keys()).index(best_hyperp_set[0]) * num_repeats
+        print("stability run number:", stability_run_number)
         # Copy the corresponding model to a dedicated best_model_run file
         source_model_path = self.CHECKPOINT_DIR / self.run_config["experiment_name"] / self.dir_suffix / f"best_model_run_{stability_run_number}_stability_{best_hyperp_set[0]}_{median_index+1}.pt"
         print(f"Source model path for most stable best trial: {source_model_path}")

@@ -60653,3 +60653,8 @@
 {"op_code":7,"worker_id":"ce8b62e4-6a6e-4348-af15-46d4dce9ceab-8748572800","trial_id":1872,"step":47,"intermediate_value":0.7994028329849243}
 {"op_code":6,"worker_id":"ce8b62e4-6a6e-4348-af15-46d4dce9ceab-8748572800","trial_id":1872,"state":1,"values":[0.8020814657211304],"datetime_complete":"2025-12-17T19:50:09.502493"}
 {"op_code":0,"worker_id":"8c091d7a-f8d0-4da9-8828-8aa271bcbc82-8748572800","study_name":"fc-tpesearch-determ-001_stability_test","directions":[2]}
+{"op_code":0,"worker_id":"23ab75d8-2a0d-41e9-a883-26c037152b7e-8748572800","study_name":"fc-tpesearch-determ-001_stability_test","directions":[2]}
+{"op_code":0,"worker_id":"c0b577b4-e804-4614-80f3-cd024860f3af-8748572800","study_name":"fc-tpesearch-determ-001_stability_test","directions":[2]}
+{"op_code":0,"worker_id":"23914f0b-5d4f-475b-8351-b86d361734bc-8748572800","study_name":"fc-tpesearch-determ-001_stability_test","directions":[2]}
+{"op_code":0,"worker_id":"f96236bc-b59f-46ab-8d51-5277459005d4-8748572800","study_name":"fc-tpesearch-determ-001_stability_test","directions":[2]}
+{"op_code":0,"worker_id":"b8a25fc7-3ccf-47b9-90e1-34b3d1652838-8748572800","study_name":"fc-tpesearch-determ-001_stability_test","directions":[2]}
