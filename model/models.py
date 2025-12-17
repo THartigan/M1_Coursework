@@ -1,5 +1,7 @@
+import torch
 import torch.nn as nn
 import torch.nn.init as init
+from pathlib import Path
 
 class FCModel(nn.Module):
     def __init__(self, hidden_sizes:list, input_size:list = [28,28,1], output_size=10,
@@ -42,3 +44,31 @@ class FCModel(nn.Module):
                 x = self.relu(x)
                 x = self.dropouts[i](x)
         return x  # logits
+
+    @classmethod
+    def load_from_checkpoint(cls, checkpoint_path: str | Path, device: str = "cpu") -> "FCModel":
+        """
+        Reconstruct and load an FCModel from a checkpoint saved with hyperparameters/run_config.
+        """
+        checkpoint = torch.load(checkpoint_path, weights_only=False, map_location=device)
+        hyperparams = checkpoint.get("hyperparameters", {}) or {}
+        run_config = checkpoint.get("run_config", {}) or {}
+
+        def construct_hidden_sizes(hparams: dict) -> list[int]:
+            hidden = []
+            num_hidden_layers = hparams.get('num_layers', 2)
+            for i in range(num_hidden_layers):
+                hidden.append(hparams.get(f'layer_{i+1}_size', 128))
+            return hidden
+
+        hidden_sizes = hyperparams.get("hidden_sizes") or construct_hidden_sizes(hyperparams)
+        model = cls(
+            hidden_sizes=hidden_sizes,
+            input_size=run_config.get('input_size', [28, 28, 1]),
+            output_size=run_config.get('num_classes', 10),
+            dropout=hyperparams.get('dropout', 0.0),
+        )
+        model.load_state_dict(checkpoint["model_state_dict"])
+        model.to(device)
+        model.eval()
+        return model
