@@ -488,13 +488,45 @@ def plot_embedding_scatter(ax: Axes,
     return ax
 
 
+def _sample_points_in_box(embeddings: np.ndarray,
+                          labels: np.ndarray,
+                          region_box: tuple[float, float, float, float],
+                          samples_per_class: int,
+                          rng: np.random.Generator) -> dict[int, np.ndarray]:
+    """
+    Select up to `samples_per_class` points per class within a rectangular region.
+    """
+    x_min, x_max, y_min, y_max = region_box
+    in_box = (
+        (embeddings[:, 0] >= x_min) & (embeddings[:, 0] <= x_max) &
+        (embeddings[:, 1] >= y_min) & (embeddings[:, 1] <= y_max)
+    )
+    sampled: dict[int, np.ndarray] = {}
+    for cls in np.unique(labels):
+        cls_mask = (labels == cls) & in_box
+        cls_indices = np.where(cls_mask)[0]
+        if len(cls_indices) == 0:
+            continue
+        take = min(samples_per_class, len(cls_indices))
+        chosen = rng.choice(cls_indices, size=take, replace=False)
+        sampled[int(cls)] = chosen
+    return sampled
+
+
 def plot_latent_space_2d(ax: Axes,
                          model: torch.nn.Module,
                          data_loader: Any,
                          device: str = "cpu",
                          class_names: Sequence[str] | None = None,
                          title: str | None = None,
-                         limit: float | None = 10.0) -> Axes:
+                         limit: float | None = 10.0,
+                         region_box: tuple[float, float, float, float] | None = None,
+                         samples_per_class_in_region: int | None = None,
+                         box_kwargs: dict[str, Any] | None = None,
+                         highlight_kwargs: dict[str, Any] | None = None,
+                         plot_region_samples: bool = True,
+                         return_samples: bool = False,
+                         rng: np.random.Generator | None = None):
     """
     Scatter plot of 2D embeddings produced by `model` on `data_loader`, coloured by class.
 
@@ -506,6 +538,13 @@ def plot_latent_space_2d(ax: Axes,
         class_names (Sequence[str] | None): Optional class labels; defaults to 0..N-1.
         title (str | None): Title override.
         limit (float | None): If set, axis limits are [-limit, limit] to reflect bounded latent space.
+        region_box (tuple | None): (x_min, x_max, y_min, y_max) to highlight a rectangle and sample points.
+        samples_per_class_in_region (int | None): If set, randomly sample up to this many points per class inside `region_box`.
+        box_kwargs (dict | None): Styling for the region rectangle.
+        highlight_kwargs (dict | None): Styling for sampled points overlay.
+        plot_region_samples (bool): If True, scatter the sampled points inside the region.
+        return_samples (bool): If True, return (ax, sampled_indices_by_class); otherwise return ax.
+        rng (np.random.Generator | None): Optional random generator for reproducible sampling.
 
     Returns:
         Axes: The axis drawn on.
@@ -529,7 +568,7 @@ def plot_latent_space_2d(ax: Axes,
 
     print(f"Embedding extreme values: min={embeds.min().item():.4f}, max={embeds.max().item():.4f}")
 
-    return plot_embedding_scatter(
+    ax = plot_embedding_scatter(
         ax,
         embeddings=embeds,
         labels=labels,
@@ -541,6 +580,42 @@ def plot_latent_space_2d(ax: Axes,
         cmap_name="tab10",
         scatter_kwargs={"s": 12, "alpha": 0.7},
     )
+    sampled_indices: dict[int, np.ndarray] = {}
+    if region_box is not None:
+        rect_kwargs = {"fill": False, "edgecolor": "#444", "linewidth": 1.2, "linestyle": "--"}
+        if box_kwargs:
+            rect_kwargs.update(box_kwargs)
+        x0, x1, y0, y1 = region_box
+        x_min, x_max = sorted((x0, x1))
+        y_min, y_max = sorted((y0, y1))
+        ax.add_patch(plt.Rectangle((x_min, y_min),
+                                   x_max - x_min,
+                                   y_max - y_min,
+                                   **rect_kwargs))
+
+        if samples_per_class_in_region is not None and samples_per_class_in_region > 0:
+            emb_np = _to_numpy(embeds)
+            lbl_np = _to_numpy(labels)
+            generator = rng if rng is not None else np.random.default_rng()
+            sampled_indices = _sample_points_in_box(emb_np,
+                                                    lbl_np,
+                                                    (x_min, x_max, y_min, y_max),
+                                                    samples_per_class_in_region,
+                                                    generator)
+            if plot_region_samples and sampled_indices:
+                all_idx = np.concatenate(list(sampled_indices.values()))
+                highlight_opts = {
+                    "facecolors": "none",
+                    "edgecolors": "#222222",
+                    "s": 80,
+                    "linewidths": 1.4,
+                    "label": "Region samples",
+                }
+                if highlight_kwargs:
+                    highlight_opts.update(highlight_kwargs)
+                ax.scatter(emb_np[all_idx, 0], emb_np[all_idx, 1], **highlight_opts)
+
+    return (ax, sampled_indices) if return_samples else ax
 
 
 def plot_triplet_training_curves(ax_loss: Axes,

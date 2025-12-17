@@ -187,3 +187,55 @@ def plot_tsne_projection(X: np.ndarray,
         scatter_kwargs={"s": 8, "alpha": 0.6},
     )
     return ax
+
+
+def display_samples_by_class(X: np.ndarray,
+                             y: np.ndarray,
+                             indices_by_class: dict[int, np.ndarray],
+                             class_names: Sequence[str] | None = None,
+                             max_per_class: int = 20,
+                             ncols: int = 10,
+                             figsize_per_cell: float = 1.4) -> None:
+    """
+    Display sampled images per class in a grid (one figure per class).
+
+    Args:
+        X (np.ndarray): Array of images (N, H, W[, C]).
+        y (np.ndarray): Array of labels (N,).
+        indices_by_class (dict[int, np.ndarray]): Mapping of class -> indices to show.
+        class_names (Sequence[str] | None): Optional names for each class id.
+        max_per_class (int): Maximum number of samples to display per class.
+        ncols (int): Number of columns in each class grid.
+        figsize_per_cell (float): Scaling factor for subplot cell size.
+    """
+    for cls, idxs in indices_by_class.items():
+        cls_idxs = np.array(idxs, dtype=int)
+        if cls_idxs.size == 0:
+            continue
+        cls_idxs = cls_idxs[:max_per_class]
+        imgs = X[cls_idxs]
+        labels = y[cls_idxs]
+
+        n = len(cls_idxs)
+        cols = max(1, ncols)
+        rows = int(np.ceil(n / cols))
+
+        fig, axes = plt.subplots(rows, cols, figsize=(cols * figsize_per_cell, rows * figsize_per_cell))
+        axes_arr = np.atleast_1d(axes).ravel()
+
+        for i, ax in enumerate(axes_arr):
+            if i < n:
+                img = imgs[i]
+                if img.ndim == 2 or (img.ndim == 3 and img.shape[-1] == 1):
+                    ax.imshow(img.squeeze(), cmap="gray")
+                else:
+                    ax.imshow(np.clip(img, 0, 1))
+                ax.set_title(str(labels[i]), fontsize=8)
+                ax.axis("off")
+            else:
+                ax.axis("off")
+
+        cls_name = class_names[cls] if class_names is not None and cls < len(class_names) else str(cls)
+        fig.suptitle(f"Class {cls} ({cls_name}) samples", fontsize=12, weight="bold")
+        plt.tight_layout()
+        plt.show()
