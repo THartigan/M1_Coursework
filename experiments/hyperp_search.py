@@ -91,9 +91,6 @@ class OptunaExperiment():
             hidden_sizes.append(layer_size)
         return hidden_sizes
 
-    def load_and_eval_model(self, model_path: Path, device: str = "cpu") -> float:
-        pass
-
     def objective(self, trial: optuna.Trial):
         """
         Objective function for Optuna hyperparameter optimization.
@@ -342,10 +339,12 @@ class OptunaExperiment():
             study_name=f"{self.run_config['experiment_name']}_reproducibility",
             storage=storage,
             load_if_exists=True,
+            pruner=optuna.pruners.NopPruner()
         )
 
         trial = retry_study.ask()
 
+        self.loss_tracking = []
         value = self.objective(trial)
         retry_study.tell(trial, value)
         original_retrained_model_path = self.CHECKPOINT_DIR / self.run_config["experiment_name"] / "retrain" / f"best_model_run_{trial.number}.pt"

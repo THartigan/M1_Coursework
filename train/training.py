@@ -48,9 +48,15 @@ def train_one_run(model: torch.nn.Module,
         criterion.to(device)
 
     best_val = None
+    train_losses: list[float] = []
+    val_losses: list[float] = []
+    train_macro_f1_history: list[float] = []
+    val_macro_f1_history: list[float] = []
 
     for epoch in range(num_epochs):
         model.train()
+        running_loss = 0.0
+        running_samples = 0
         for batch_X, batch_y in train_loader:
             batch_X, batch_y = batch_X.to(device), batch_y.to(device)
             optimiser.zero_grad()
@@ -58,12 +64,27 @@ def train_one_run(model: torch.nn.Module,
             loss = criterion(logits, batch_y)
             loss.backward()
             optimiser.step()
+            running_loss += loss.item() * batch_X.size(0)
+            running_samples += batch_X.size(0)
+
+        epoch_train_loss = running_loss / running_samples if running_samples > 0 else 0.0
+        train_losses.append(epoch_train_loss)
 
         val_metric = evaluator(model,
                                val_loader,
                                device,
                                num_classes=run_config.get('num_classes', 10),
                                criterion=criterion)
+        val_losses.append(val_metric.loss)
+        val_macro_f1_history.append(val_metric.macro_f1)
+
+        # Track training macro F1 each epoch for plotting (no loss to save time).
+        train_metric = evaluator(model,
+                                 train_loader,
+                                 device,
+                                 num_classes=run_config.get('num_classes', 10),
+                                 criterion=None)
+        train_macro_f1_history.append(train_metric.macro_f1)
 
         if val_target == "f1_macro":
             val_target_value = val_metric.macro_f1
@@ -82,7 +103,13 @@ def train_one_run(model: torch.nn.Module,
                               optimiser,
                               scheduler,
                               epoch,
-                              extra={'best_full_metrics': val_metric})
+                              extra={
+                                  'best_full_metrics': val_metric,
+                                  'train_loss_history': train_losses.copy(),
+                                  'val_loss_history': val_losses.copy(),
+                                  'train_macro_f1_history': train_macro_f1_history.copy(),
+                                  'val_macro_f1_history': val_macro_f1_history.copy()
+                              })
 
         if scheduler is not None:
             scheduler.step()
@@ -100,13 +127,30 @@ def train_one_run(model: torch.nn.Module,
         # print(f"Epoch {epoch+1}/{num_epochs}, Validation Macro F1: {\
         #     val_metric.macro_f1:.4f}")
 
+    if checkpointer is not None and checkpointer.best_path is not None and checkpointer.best_path.exists():
+        checkpoint = torch.load(checkpointer.best_path, weights_only=False)
+        extra = checkpoint.get("extra", {}) or {}
+        if checkpointer.best_extra is not None and "best_full_metrics" in checkpointer.best_extra:
+            extra["best_full_metrics"] = checkpointer.best_extra["best_full_metrics"]
+        extra["train_loss_history"] = train_losses
+        extra["val_loss_history"] = val_losses
+        extra["train_macro_f1_history"] = train_macro_f1_history
+        extra["val_macro_f1_history"] = val_macro_f1_history
+        checkpoint["extra"] = extra
+        checkpointer.best_extra = extra
+        torch.save(checkpoint, checkpointer.best_path)
+
     return {
         'best_val_metric': early_stopper.best if early_stopper is not None
             else best_val,
         'best_checkpoint_path': checkpointer.best_path if checkpointer is not None
             else None,
         'best_full_metrics': checkpointer.best_extra if checkpointer is not None
-            else None
+            else None,
+        'train_losses': train_losses,
+        'val_losses': val_losses,
+        'train_macro_f1_history': train_macro_f1_history,
+        'val_macro_f1_history': val_macro_f1_history
     }
 
 @dataclass
@@ -122,6 +166,8 @@ class EvalImbalanced():
     per_class_recall: torch.Tensor
     per_class_f1: torch.Tensor
     confusion_matrix: torch.Tensor
+    all_probs: torch.Tensor | None = None
+    all_labels: torch.Tensor | None = None
 
 
 def evaluate_imbalanced_multiclass(model: torch.nn.Module,
@@ -150,22 +196,26 @@ def evaluate_imbalanced_multiclass(model: torch.nn.Module,
         model.eval()
         all_preds = []
         all_labels = []
+        all_probs = []
         total_loss = 0.0
         total_samples = 0
 
         for batch_X, batch_y in data_loader:
             batch_X, batch_y = batch_X.to(device), batch_y.to(device)
             logits = model(batch_X)
+            probs = torch.softmax(logits, dim=1)
             if criterion is not None:
                 loss = criterion(logits, batch_y)
                 total_loss += loss.item() * batch_X.size(0)
             preds = torch.argmax(logits, dim=1)
             all_preds.append(preds.cpu())
             all_labels.append(batch_y.cpu())
+            all_probs.append(probs.cpu())
             total_samples += batch_X.size(0)
 
         all_preds = torch.cat(all_preds)
         all_labels = torch.cat(all_labels)
+        all_probs = torch.cat(all_probs)
 
         accuracy = (all_preds == all_labels).float().mean().item()
 
@@ -197,7 +247,9 @@ def evaluate_imbalanced_multiclass(model: torch.nn.Module,
         per_class_precision=per_class_precision,
         per_class_recall=per_class_recall,
         per_class_f1=per_class_f1,
-        confusion_matrix=confusion_matrix
+        confusion_matrix=confusion_matrix,
+        all_probs=all_probs,
+        all_labels=all_labels
     )
 
 def eval_from_checkpoint(checkpoint_path: Path,
