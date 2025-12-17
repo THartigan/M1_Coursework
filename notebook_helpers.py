@@ -1,8 +1,16 @@
 import numpy as np
 import matplotlib.pyplot as plt
+from typing import Sequence
+from matplotlib.axes import Axes
 from train.training import EvalImbalanced
 from IPython.display import Markdown, display
 import pandas as pd
+from optuna.trial import FrozenTrial
+import seaborn as sns
+import torch
+from sklearn.manifold import TSNE
+from sklearn.decomposition import PCA
+from plotting.plotting_functions import plot_embedding_scatter
 
 def display_sample_of_dset(Xtr: np.ndarray, ytr: np.ndarray):
     """
@@ -80,3 +88,87 @@ def display_metrics(results: EvalImbalanced, prefix: str = "", class_names=None,
         display(styled)
     except Exception:
         display(df)
+
+def display_training_comparison(initial_train_intermediates: dict[int, float],
+                                retrained_trial: FrozenTrial) -> None:
+    fig, ax = plt.subplots(figsize=(6.4,4.8))
+    sns.lineplot(x=list(initial_train_intermediates.keys()), y=list(initial_train_intermediates.values()), label='Initial Training', ax=ax)
+    sns.lineplot(x=list(retrained_trial.intermediate_values.keys()), y=list(retrained_trial.intermediate_values.values()), label='Retrained Model', ax=ax, linestyle='--')
+    ax.set_xlabel('Epoch')
+    ax.set_ylabel('Validation F1 Macro')
+    ax.set_title('Training Progress Comparison')
+    ax.legend(loc='lower right')
+    plt.show()
+
+def compare_triplet_vs_analytic_loss(test_loss_fn: torch.nn.Module, one_dimensional_loss: callable):
+    """
+    Compare the bounded triplet loss function against an analytical loss function
+    over a range of anchor values, keeping positive and negative fixed.
+    Args:
+        test_loss_fn (torch.nn.Module): The bounded triplet loss function to test.
+        one_dimensional_loss (callable): The analytical loss function to compare against.
+    """
+    test_vals = np.linspace(1.0, 2.25, 300)
+    loss_evals = []
+    analytical_evals = []
+    for val in test_vals:
+        a = torch.tensor([val])
+        p = torch.tensor([1])
+        n = torch.tensor([2])
+        loss = test_loss_fn.forward(a, p, n)
+        loss_evals.append(loss.item())
+        analytical_loss = one_dimensional_loss(val, 1.0, 2.0, 0.4)
+        analytical_evals.append(analytical_loss)
+
+    plt.plot(test_vals, loss_evals, label="BoundedTripletLoss")
+    plt.plot(test_vals, analytical_evals, label="Analytical Loss", linestyle='dashed')
+    plt.xlabel("Anchor Value")
+    plt.ylabel("Loss")
+    plt.title("Bounded Triplet Loss vs Anchor Value")
+    plt.legend()
+    plt.show()
+
+def plot_tsne_projection(X: np.ndarray,
+                         y: np.ndarray,
+                         title: str = "t-SNE Projection",
+                         with_pca: bool = False,
+                         ax: Axes | None = None,
+                         class_names: Sequence[str] | None = None) -> Axes:
+    """
+    Plot a 2D t-SNE projection of the dataset.
+
+    Args:
+    -----
+        X (np.ndarray): Input data of shape (num_samples, num_features).
+        y (np.ndarray): Corresponding labels of shape (num_samples,).
+        title (str): Title for the plot.
+        with_pca (bool): Whether to apply PCA before t-SNE for dimensionality reduction.
+        ax (Axes | None): Optional axis to draw on. If None, a new figure/axis is created.
+        class_names (Sequence[str] | None): Optional class labels; defaults to 0..N-1.
+
+    Returns:
+    -------
+        Axes: The axis that was drawn on.
+    """
+    features = X.reshape(X.shape[0], -1)
+    if with_pca:
+        pca = PCA(n_components=50)
+        features = pca.fit_transform(features)
+
+    tsne = TSNE(n_components=2, perplexity=5, random_state=1)
+    X_embedded = tsne.fit_transform(features)
+
+    if ax is None:
+        _, ax = plt.subplots(figsize=(6.4, 4.8))
+
+    plot_embedding_scatter(
+        ax,
+        embeddings=X_embedded,
+        labels=y.astype(int),
+        class_names=class_names,
+        title=title,
+        x_label="t-SNE 1",
+        y_label="t-SNE 2",
+        scatter_kwargs={"s": 8, "alpha": 0.6},
+    )
+    return ax

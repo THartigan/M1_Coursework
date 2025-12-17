@@ -147,9 +147,9 @@ class OptunaExperiment():
         self.set_seed()
 
         tr_loader = data_handler.build_loaders((self.Xtr, self.ytr), batch_size=hyperparams["batch_size"],
-                               shuffle=False, weighted_sampler=True, seed=self.seed)[0]
+                               shuffle=False, weighted_sampler=True, seed=self.seed)
         val_loader = data_handler.build_loaders((self.Xval, self.yval), batch_size=hyperparams["batch_size"],
-                                        shuffle=True, seed=self.seed)[0]
+                                        shuffle=True, seed=self.seed)
 
         model = FCModel(hyperparams["hidden_sizes"], dropout=hyperparams["dropout"])
         optimiser = build_optimiser(model, hyperparams)
@@ -739,7 +739,7 @@ class TripletOptunaExperiment:
         print("CWD:", Path.cwd().resolve())
         print("PID:", os.getpid())
 
-        sampler = optuna.samplers.TPESampler(seed=self.seed, n_startup_trials=int(n_trials*0.5)) if use_tpe else optuna.samplers.RandomSampler(seed=self.seed)
+        sampler = optuna.samplers.TPESampler(seed=self.seed, n_startup_trials=int(n_trials*0.8)) if use_tpe else optuna.samplers.RandomSampler(seed=self.seed)
 
         study = optuna.create_study(
             direction="maximize",
@@ -764,5 +764,5 @@ class TripletOptunaExperiment:
         """
         Check if an experiment with this name has already been run and its checkpoints exist.
         """
-        checkpoint_path = self.CHECKPOINT_DIR / self.run_config["experiment_name"] / f"best_triplet_run_{self.run_config.get('max_epochs', 'unknown')}.pt"
+        checkpoint_path = self.CHECKPOINT_DIR / self.run_config["experiment_name"] / f"best_triplet_run_{self.run_config.get('max_epochs', 'unknown')-1}.pt"
         return checkpoint_path.exists()

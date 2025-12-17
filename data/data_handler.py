@@ -49,13 +49,6 @@ def load_train_dataset(name: str = "local", val_size: float = 0.2) -> tuple[np.n
         return Xtr, ytr, Xval, yval
 
     elif name == "synthetic_binary":
-        def construct_binary_synthetic_dataset(num_samples_per_class=100, random_seed=42):
-            np.random.seed(random_seed)
-            class_0 = np.random.normal(loc=0.0, scale=1.0, size=(num_samples_per_class, 2))
-            class_1 = np.random.normal(loc=5.0, scale=1.0, size=(num_samples_per_class, 2))
-            X = np.vstack((class_0, class_1))
-            y = np.array([0]*num_samples_per_class + [1]*num_samples_per_class)
-            return X, y
         X, y = construct_binary_synthetic_dataset(num_samples_per_class=1000, random_seed=42)
         Xtr, ytr, Xval, yval = produce_val_set(X, y, val_size=val_size)
         return Xtr, ytr, Xval, yval
@@ -110,8 +103,30 @@ def load_test_dataset(name: str = "local") -> tuple[np.ndarray, np.ndarray]:
         Xtest = np.array([np.transpose(np.array(img), (1, 2, 0)) for img, _ in testset])
         ytest = np.array([label for _, label in testset])
         return Xtest, ytest
+    elif name == "synthetic_binary":
+        Xtest, ytest = construct_binary_synthetic_dataset(num_samples_per_class=500, random_seed=123)
+        return Xtest, ytest
     else:
         raise ValueError(f"Unknown dataset name: {name}")
+
+def construct_binary_synthetic_dataset(num_samples_per_class: int =100, random_seed: int =42) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Construct a simple synthetic binary classification dataset.
+    Args:
+    -----
+        num_samples_per_class (int): Number of samples per class.
+        random_seed (int): Random seed for reproducibility.
+    Returns:
+    --------
+        X (np.ndarray): Generated features of shape (2*num_samples_per_class, 2).
+        y (np.ndarray): Generated labels of shape (2*num_samples_per_class,).
+    """
+    np.random.seed(random_seed)
+    class_0 = np.random.normal(loc=0.0, scale=1.0, size=(num_samples_per_class, 2))
+    class_1 = np.random.normal(loc=5.0, scale=1.0, size=(num_samples_per_class, 2))
+    X = np.vstack((class_0, class_1))
+    y = np.array([0]*num_samples_per_class + [1]*num_samples_per_class)
+    return X, y
 
 def produce_val_set(Xtr, ytr, val_size=0.2, random_state=42):
     """
@@ -138,7 +153,7 @@ def produce_val_set(Xtr, ytr, val_size=0.2, random_state=42):
     return X_train, y_train, X_val, y_val
 
 def build_loaders(*datasets, batch_size: int = 64, shuffle: bool = True,
-                  weighted_sampler: bool = False, num_workers: int = 0, seed: int = 42) -> list[DataLoader]:
+                  weighted_sampler: bool = False, num_workers: int = 0, seed: int = 42) -> DataLoader:
     """
     Build PyTorch DataLoaders for the given datasets.
     Args:

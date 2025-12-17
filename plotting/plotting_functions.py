@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Sequence
+from typing import Any, Sequence
 from pathlib import Path
 import math
 
@@ -435,9 +435,62 @@ def plot_roc_curves(ax: Axes,
     return ax
 
 
+def plot_embedding_scatter(ax: Axes,
+                           embeddings: torch.Tensor | np.ndarray,
+                           labels: torch.Tensor | np.ndarray,
+                           class_names: Sequence[str] | None = None,
+                           title: str | None = None,
+                           limit: float | None = None,
+                           x_label: str | None = None,
+                           y_label: str | None = None,
+                           cmap_name: str = "tab10",
+                           scatter_kwargs: dict[str, Any] | None = None) -> Axes:
+    """
+    Common 2D scatter plot for embeddings coloured by class.
+    Used by t-SNE and latent-space visualisations to keep styling consistent.
+    """
+    emb_np = _to_numpy(embeddings)
+    if emb_np.shape[1] != 2:
+        raise ValueError(f"Expected 2D embeddings, got shape {emb_np.shape}")
+
+    labels_np = _to_numpy(labels) if isinstance(labels, torch.Tensor) else np.asarray(labels)
+    if emb_np.shape[0] != labels_np.shape[0]:
+        raise ValueError("Number of embeddings must match number of labels.")
+    classes = np.unique(labels_np)
+    names = list(class_names) if class_names is not None else [str(c) for c in classes]
+    if len(names) != len(classes):
+        raise ValueError("Length of class_names must match number of classes in labels.")
+
+    cmap = plt.cm.get_cmap(cmap_name, len(classes))
+    scatter_opts = {"s": 12, "alpha": 0.7}
+    if scatter_kwargs:
+        scatter_opts.update(scatter_kwargs)
+
+    for idx, cls in enumerate(classes):
+        mask = labels_np == cls
+        ax.scatter(emb_np[mask, 0],
+                   emb_np[mask, 1],
+                   color=cmap(idx),
+                   label=names[idx],
+                   **scatter_opts)
+
+    if x_label is not None:
+        ax.set_xlabel(x_label)
+    if y_label is not None:
+        ax.set_ylabel(y_label)
+    if title is not None:
+        ax.set_title(title, pad=12, weight="bold")
+    if limit is not None:
+        ax.set_xlim(-limit, limit)
+        ax.set_ylim(-limit, limit)
+    ax.grid(True, linestyle="--", linewidth=0.6, alpha=0.6)
+    ax.legend(frameon=False, loc="best", ncol=2)
+    return ax
+
+
 def plot_latent_space_2d(ax: Axes,
                          model: torch.nn.Module,
-                         data_loader: torch.utils.data.DataLoader,
+                         data_loader: Any,
                          device: str = "cpu",
                          class_names: Sequence[str] | None = None,
                          title: str | None = None,
@@ -472,38 +525,22 @@ def plot_latent_space_2d(ax: Axes,
             all_labels.append(batch_y)
 
     embeds = torch.cat(all_embeds)
-    labels = torch.cat(all_labels).numpy()
+    labels = torch.cat(all_labels)
 
     print(f"Embedding extreme values: min={embeds.min().item():.4f}, max={embeds.max().item():.4f}")
 
-    if embeds.shape[1] != 2:
-        raise ValueError(f"Expected 2D embeddings, got shape {embeds.shape}")
-
-    embeds_np = embeds.numpy()
-    classes = np.unique(labels)
-    names = list(class_names) if class_names is not None else [str(c) for c in classes]
-    if len(names) != len(classes):
-        raise ValueError("Length of class_names must match number of classes in labels.")
-
-    cmap = plt.cm.get_cmap("tab10", len(classes))
-    for idx, cls in enumerate(classes):
-        mask = labels == cls
-        ax.scatter(embeds_np[mask, 0],
-                   embeds_np[mask, 1],
-                   s=12,
-                   alpha=0.7,
-                   color=cmap(idx),
-                   label=names[idx])
-
-    ax.set_xlabel("z₁")
-    ax.set_ylabel("z₂")
-    ax.set_title(title if title is not None else "Latent space (2D)", pad=12, weight="bold")
-    if limit is not None:
-        ax.set_xlim(-limit, limit)
-        ax.set_ylim(-limit, limit)
-    ax.grid(True, linestyle="--", linewidth=0.6, alpha=0.6)
-    ax.legend(frameon=False, loc="best", ncol=2)
-    return ax
+    return plot_embedding_scatter(
+        ax,
+        embeddings=embeds,
+        labels=labels,
+        class_names=class_names,
+        title=title if title is not None else "Latent space (2D)",
+        limit=limit,
+        x_label="z₁",
+        y_label="z₂",
+        cmap_name="tab10",
+        scatter_kwargs={"s": 12, "alpha": 0.7},
+    )
 
 
 def plot_triplet_training_curves(ax_loss: Axes,
