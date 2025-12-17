@@ -517,14 +517,17 @@ class OptunaExperiment():
 
         return dest_model_path, best_trial
 
-    def already_ran(self) -> bool:
+    def already_ran(self, model_saved_path: Path) -> bool:
         """
-        Check if the checkpoints for this experiment already exist.
+        Check if an experiment with this name has already been run by seeing if its root directory model exists.
+        Args:
+        -----
+            model_saved_path (Path): Path to the model file to check.
         Returns:
-            bool: True if checkpoints exist, False otherwise.
+        --------
+            bool: True if the model file exists, False otherwise.
         """
-        dirpath = self.CHECKPOINT_DIR / self.run_config["experiment_name"]
-        return dirpath.exists() and any(dirpath.iterdir())
+        return model_saved_path.exists()
 
 class TripletOptunaExperiment:
     """
