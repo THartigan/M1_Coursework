@@ -60440,3 +60440,6 @@
 {"op_code":7,"worker_id":"6ab913f6-9acf-4081-aff2-427dc3953ad0-8748572800","trial_id":1867,"step":46,"intermediate_value":0.7994799017906189}
 {"op_code":7,"worker_id":"6ab913f6-9acf-4081-aff2-427dc3953ad0-8748572800","trial_id":1867,"step":47,"intermediate_value":0.7994028329849243}
 {"op_code":6,"worker_id":"6ab913f6-9acf-4081-aff2-427dc3953ad0-8748572800","trial_id":1867,"state":1,"values":[0.8020814657211304],"datetime_complete":"2025-12-17T02:01:46.293026"}
+{"op_code":0,"worker_id":"74eb7bdb-a982-4331-b9bc-4cfb62939314-8748572800","study_name":"fc-tpesearch-determ-001_stability_test","directions":[2]}
+{"op_code":0,"worker_id":"67a73fb4-21e1-4695-ac80-285b7f84d977-8748572800","study_name":"fc-tpesearch-determ-001_stability_test","directions":[2]}
+{"op_code":0,"worker_id":"cb6fb7dd-aa67-46dc-8058-085d65635208-8748572800","study_name":"fc-tpesearch-determ-001_stability_test","directions":[2]}
