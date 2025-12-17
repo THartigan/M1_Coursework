@@ -760,9 +760,48 @@ class TripletOptunaExperiment:
         for key, value in trial.params.items():
             print(f"    {key}: {value}")
 
-    def already_ran(self) -> bool:
+    def already_ran(self, model_saved_path: Path) -> bool:
         """
-        Check if an experiment with this name has already been run and its checkpoints exist.
+        Check if an experiment with this name has already been run by seeing if its root directory model exists.
+        Args:
+        -----
+            model_saved_path (Path): Path to the model file to check.
+        Returns:
+        --------
+            bool: True if the model file exists, False otherwise.
         """
-        checkpoint_path = self.CHECKPOINT_DIR / self.run_config["experiment_name"] / f"best_triplet_run_{self.run_config.get('max_epochs', 'unknown')-1}.pt"
-        return checkpoint_path.exists()
+        return model_saved_path.exists()
+
+    def copy_best_to_root(self, use_journal: bool = True, new_name: str = "best_triplet_model.pt") -> None:
+        """
+        Copy the best triplet model checkpoint to the root directory for easy access.
+        Args:
+        -----
+            use_journal (bool): If True, uses journal storage to locate the best trial.
+        Returns:
+        --------
+            None
+        """
+
+        if use_journal:
+            journal_path = (self.ROOT_DIR / "optuna" / "optuna_journal_triplet.log").resolve()
+            storage = optuna.storages.JournalStorage(
+                optuna.storages.JournalFileStorage(str(journal_path))
+            )
+        else:
+            db_path = (self.ROOT_DIR / "optuna" / "optuna_triplet.sqlite3").resolve()
+            storage = optuna.storages.RDBStorage(
+                url=f"sqlite:///{db_path}",
+                engine_kwargs={"connect_args": {"timeout": 60}},
+            )
+
+        study = optuna.load_study(
+            study_name=self.run_config["experiment_name"],
+            storage=storage,
+        )
+
+        best_trial = study.best_trial
+        source_path = self.CHECKPOINT_DIR / self.run_config["experiment_name"] / f"best_triplet_run_{best_trial.number}.pt"
+        dest_path = self.ROOT_DIR / f"{new_name}"
+        shutil.copyfile(source_path, dest_path)
+        print(f"Copied best triplet model from {source_path} to {dest_path}")

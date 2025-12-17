@@ -12,6 +12,17 @@ from sklearn.manifold import TSNE
 from sklearn.decomposition import PCA
 from plotting.plotting_functions import plot_embedding_scatter
 
+def get_best_device() -> str:
+    # NVIDIA GPUs
+    if torch.cuda.is_available():
+        return "cuda"
+
+    # Apple Silicon (Metal)
+    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        return "mps"
+    # Fallback
+    return "cpu"
+
 def display_sample_of_dset(Xtr: np.ndarray, ytr: np.ndarray):
     """
     Display a sample of the dataset images with their labels.
